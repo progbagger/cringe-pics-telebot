@@ -14,6 +14,7 @@ from cringe_pics_telebot.bot.media import (
     get_message_media_file_ids,
 )
 from cringe_pics_telebot.repositories import redis as cache
+from cringe_pics_telebot.repositories.media_storage import get_download_urls
 from cringe_pics_telebot.repositories.postgres import (
     CategoryMedia,
     get_category_media,
@@ -21,7 +22,6 @@ from cringe_pics_telebot.repositories.postgres import (
     materialize_category_media,
     transaction,
 )
-from cringe_pics_telebot.repositories.yandex import get_download_urls
 from cringe_pics_telebot.services.random_image import CachedMedia, LinkedMedia
 
 logger = logging.getLogger(__name__)

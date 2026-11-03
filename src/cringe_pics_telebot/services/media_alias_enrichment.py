@@ -4,8 +4,6 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-import aiohttp
-
 from cringe_pics_telebot.entities.generated_aliases import MAX_GENERATED_ALIAS_LENGTH, MAX_GENERATED_ALIASES
 from cringe_pics_telebot.entities.search_aliases import SearchAlias
 from cringe_pics_telebot.helpers.metrics import (
@@ -14,6 +12,12 @@ from cringe_pics_telebot.helpers.metrics import (
     Metric,
     Stopwatch,
     get_metrics_sink,
+)
+from cringe_pics_telebot.repositories.media_storage import (
+    DownloadTooLargeError,
+    StorageHTTPError,
+    StorageTransportError,
+    download_file,
 )
 from cringe_pics_telebot.repositories.ollama import (
     InvalidOllamaResponseError,
@@ -39,8 +43,6 @@ from cringe_pics_telebot.repositories.postgres.media_alias_enrichment import (
     get_media_alias_enrichment_queue_counts,
     refresh_media_alias_enrichment_job_lease,
 )
-from cringe_pics_telebot.repositories.yandex import download_file
-from cringe_pics_telebot.repositories.yandex.yandex import YandexDownloadTooLargeError
 from cringe_pics_telebot.services.media_alias_enrichment_settings import MediaAliasEnrichmentSettings
 from cringe_pics_telebot.services.media_alias_images import (
     MediaAliasDecodeError,
@@ -417,7 +419,7 @@ def _classify_failure(error: Exception) -> tuple[bool, str]:
             return False, "unsupported"
         case MediaAliasDecodeError():
             return False, "decode_failed"
-        case YandexDownloadTooLargeError():
+        case DownloadTooLargeError():
             return False, "source_too_large"
         case MediaAliasFrameTooLargeError():
             return False, "frame_too_large"
@@ -425,11 +427,11 @@ def _classify_failure(error: Exception) -> tuple[bool, str]:
             return False, "image_too_large"
         case MediaAliasImagePreparationError():
             return False, "prepare_failed"
-        case OllamaHTTPError(status=status) | aiohttp.ClientResponseError(status=status):
+        case OllamaHTTPError(status=status) | StorageHTTPError(status=status):
             return status == 429 or status >= 500, f"http_{status}"
         case InvalidOllamaResponseError():
             return True, "invalid_output"
-        case OllamaTransportError() | aiohttp.ClientError() | TimeoutError():
+        case OllamaTransportError() | StorageTransportError() | TimeoutError():
             return True, "network_error"
         case _:
             return True, "unexpected_error"

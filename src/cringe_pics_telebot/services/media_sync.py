@@ -9,6 +9,7 @@ from time import monotonic
 
 from cringe_pics_telebot.helpers.metrics import CounterMetric, get_metrics_sink
 from cringe_pics_telebot.repositories import redis as cache
+from cringe_pics_telebot.repositories.media_storage import Image, list_dir
 from cringe_pics_telebot.repositories.postgres import (
     CategoryMediaReconcileResult,
     CategoryMediaSource,
@@ -16,7 +17,6 @@ from cringe_pics_telebot.repositories.postgres import (
     TelegramMediaType,
     get_all_subscription_types,
 )
-from cringe_pics_telebot.repositories.yandex import Image, list_dir
 from cringe_pics_telebot.services.media_alias_enrichment_settings import (
     MediaAliasEnrichmentSettings,
     load_media_alias_enrichment_settings,

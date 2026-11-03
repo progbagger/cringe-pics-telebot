@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from cringe_pics_telebot.entities.search_aliases import SearchAlias
 from cringe_pics_telebot.pagination import InlineKeyboardPage, paginate_inline_keyboard
+from cringe_pics_telebot.repositories.media_storage import get_download_urls
 from cringe_pics_telebot.repositories.postgres import (
     CategoryMediaSearchMetadata,
     SubscriptionType,
@@ -11,7 +12,6 @@ from cringe_pics_telebot.repositories.postgres import (
     get_category_media_search_metadata_by_subscription_type,
     get_subscription_type,
 )
-from cringe_pics_telebot.repositories.yandex import get_download_urls
 
 from .media_search_aliases import set_media_search_aliases
 from .random_image import CachedMedia, LinkedMedia

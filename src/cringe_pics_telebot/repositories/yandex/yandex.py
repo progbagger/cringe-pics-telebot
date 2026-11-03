@@ -1,53 +1,27 @@
 import asyncio
 import hashlib
 import json
-import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import count
 from typing import Any
 
 import aiohttp
 
-from cringe_pics_telebot.helpers.aiohttp_logger_middleware import (
-    aiohttp_logging_middleware_factory,
+from cringe_pics_telebot.repositories.media_storage.models import (
+    DestinationExistsError as YandexDestinationExistsError,
 )
-
-_logger = logging.getLogger(__name__)
-_logger.setLevel(logging.INFO)
-
-
-@dataclass(slots=True, kw_only=True)
-class Image:
-    name: str
-    """Название изображения"""
-    mime_type: str
-    """Мим-тип изображения"""
-    path: str
-    """Путь к изображению в S3"""
-    source_revision: str
-    """Стабильный идентификатор версии содержимого"""
-    size: int | None = None
-    """Размер файла в байтах"""
-    modified_at: datetime | None = None
-    """Время последнего изменения файла"""
-
-
-@dataclass(frozen=True, slots=True)
-class DownloadedFile:
-    content: bytes
-    content_type: str | None
-
-
-class YandexDownloadTooLargeError(ValueError): ...
-
-
-class YandexDestinationExistsError(FileExistsError): ...
-
-
-class YandexOperationFailedError(RuntimeError): ...
+from cringe_pics_telebot.repositories.media_storage.models import (
+    DownloadedFile,
+    Image,
+)
+from cringe_pics_telebot.repositories.media_storage.models import (
+    DownloadTooLargeError as YandexDownloadTooLargeError,
+)
+from cringe_pics_telebot.repositories.media_storage.models import (
+    StorageOperationFailedError as YandexOperationFailedError,
+)
 
 
 class YandexS3Client:
@@ -76,7 +50,7 @@ class YandexS3Client:
                 aiohttp.ClientSession(
                     raise_for_status=True,
                     headers={"Authorization": f"OAuth {self._token}"},
-                    middlewares=[aiohttp_logging_middleware_factory(_logger)],
+                    timeout=aiohttp.ClientTimeout(total=60),
                 )
             )
             self._exit_stack = stack.pop_all()
@@ -290,9 +264,9 @@ class YandexS3Client:
             if status == "success":
                 return
             if status == "failed":
-                raise YandexOperationFailedError(f"Yandex move operation failed: {payload}")
+                raise YandexOperationFailedError("Yandex move operation failed")
             if status != "in-progress":
-                raise YandexOperationFailedError(f"Yandex move operation returned unknown status: {payload}")
+                raise YandexOperationFailedError("Yandex move operation returned unknown status")
 
             await sleep(poll_interval)
 

@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path, PurePosixPath
 
-from cringe_pics_telebot.repositories.yandex import (
+from cringe_pics_telebot.repositories.media_storage import (
+    DestinationExistsError,
     Image,
-    YandexDestinationExistsError,
     create_directory,
     download_file,
     list_dir,
@@ -254,7 +254,7 @@ async def _move_with_collision_retry(*, source_path: str, quarantine_directory: 
         destination = str(PurePosixPath(quarantine_directory) / destination_name)
         try:
             await move_resource(source_path=source_path, destination_path=destination)
-        except YandexDestinationExistsError:
+        except DestinationExistsError:
             continue
 
         return destination

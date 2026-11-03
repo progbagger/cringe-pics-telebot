@@ -10,7 +10,8 @@ from aiohttp import ClientPayloadError
 from hamcrest import assert_that, contains_exactly, empty, equal_to, has_length, starts_with
 from pytest import MonkeyPatch
 
-from cringe_pics_telebot.repositories.yandex import repo, yandex
+from cringe_pics_telebot.repositories.media_storage import repo
+from cringe_pics_telebot.repositories.yandex import yandex
 from cringe_pics_telebot.repositories.yandex.yandex import (
     YandexDestinationExistsError,
     YandexDownloadTooLargeError,

@@ -2,12 +2,12 @@ import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from cringe_pics_telebot.repositories.media_storage import Image
 from cringe_pics_telebot.repositories.postgres import (
     CategoryMedia,
     CategoryMediaStatus,
     get_category_media_by_subscription_types,
 )
-from cringe_pics_telebot.repositories.yandex import Image
 
 type MediaChooser = Callable[[Sequence[CategoryMedia]], CategoryMedia]
 
