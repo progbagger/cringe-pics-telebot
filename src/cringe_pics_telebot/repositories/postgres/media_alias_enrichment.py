@@ -11,6 +11,7 @@ from .entities.media_alias_enrichment import (
     MediaAliasEnrichmentJobStatus,
     MediaAliasEnrichmentQueueCounts,
 )
+from .media_storage import active_namespace
 from .tables import category_media, media_alias_enrichment_jobs, media_search_aliases
 
 _UNFINISHED_STATUSES = (
@@ -37,7 +38,9 @@ async def enqueue_media_alias_enrichment_jobs(
         return 0
 
     now = enqueued_at or datetime.now(UTC)
-    media_filter = category_media.c.subscription_type_id == subscription_type_id
+    media_filter = (category_media.c.subscription_type_id == subscription_type_id) & (
+        category_media.c.source_namespace == active_namespace()
+    )
     if media_ids is not None:
         media_filter &= category_media.c.id.in_(media_ids)
 
@@ -51,6 +54,7 @@ async def enqueue_media_alias_enrichment_jobs(
             .where(
                 media_alias_enrichment_jobs.c.media_id == category_media.c.id,
                 media_filter,
+                media_alias_enrichment_jobs.c.source_namespace == active_namespace(),
                 media_alias_enrichment_jobs.c.status.in_(_UNFINISHED_STATUSES),
                 or_(
                     category_media.c.is_active.is_(False),
@@ -156,6 +160,13 @@ async def claim_media_alias_enrichment_jobs(
     candidates = (
         select(media_alias_enrichment_jobs.c.id)
         .where(
+            media_alias_enrichment_jobs.c.source_namespace == active_namespace(),
+            exists(
+                select(category_media.c.id).where(
+                    category_media.c.id == media_alias_enrichment_jobs.c.media_id,
+                    category_media.c.source_namespace == active_namespace(),
+                )
+            ),
             or_(
                 (
                     media_alias_enrichment_jobs.c.status.in_(
@@ -165,7 +176,7 @@ async def claim_media_alias_enrichment_jobs(
                 ),
                 (media_alias_enrichment_jobs.c.status == MediaAliasEnrichmentJobStatus.processing)
                 & (media_alias_enrichment_jobs.c.leased_until <= now),
-            )
+            ),
         )
         .order_by(
             func.coalesce(
@@ -218,6 +229,7 @@ async def refresh_media_alias_enrichment_job_lease(
             update(media_alias_enrichment_jobs)
             .where(
                 media_alias_enrichment_jobs.c.id == job_id,
+                media_alias_enrichment_jobs.c.source_namespace == active_namespace(),
                 media_alias_enrichment_jobs.c.status == MediaAliasEnrichmentJobStatus.processing,
                 media_alias_enrichment_jobs.c.lease_token == lease_token,
                 media_alias_enrichment_jobs.c.leased_until > now,
@@ -234,7 +246,9 @@ async def get_media_alias_enrichment_job(
     *,
     with_for_update: bool = False,
 ) -> MediaAliasEnrichmentJob | None:
-    query = select(media_alias_enrichment_jobs).where(media_alias_enrichment_jobs.c.id == job_id)
+    query = select(media_alias_enrichment_jobs).where(
+        media_alias_enrichment_jobs.c.id == job_id, media_alias_enrichment_jobs.c.source_namespace == active_namespace()
+    )
     if with_for_update:
         query = query.with_for_update()
 
@@ -267,6 +281,7 @@ async def finish_media_alias_enrichment_job(
             update(media_alias_enrichment_jobs)
             .where(
                 media_alias_enrichment_jobs.c.id == job_id,
+                media_alias_enrichment_jobs.c.source_namespace == active_namespace(),
                 media_alias_enrichment_jobs.c.status == MediaAliasEnrichmentJobStatus.processing,
                 media_alias_enrichment_jobs.c.lease_token == lease_token,
                 media_alias_enrichment_jobs.c.leased_until > finished_at,
@@ -294,15 +309,24 @@ async def get_media_alias_enrichment_queue_counts(*, now: datetime) -> MediaAlia
         .where(
             jobs.status.in_((MediaAliasEnrichmentJobStatus.pending, MediaAliasEnrichmentJobStatus.retry)),
             jobs.available_at <= now,
+            jobs.source_namespace == active_namespace(),
         )
         .scalar_subquery()
     )
     expired = (
         select(func.count())
-        .where(jobs.status == MediaAliasEnrichmentJobStatus.processing, jobs.leased_until <= now)
+        .where(
+            jobs.status == MediaAliasEnrichmentJobStatus.processing,
+            jobs.leased_until <= now,
+            jobs.source_namespace == active_namespace(),
+        )
         .scalar_subquery()
     )
-    failed = select(func.count()).where(jobs.status == MediaAliasEnrichmentJobStatus.failed).scalar_subquery()
+    failed = (
+        select(func.count())
+        .where(jobs.status == MediaAliasEnrichmentJobStatus.failed, jobs.source_namespace == active_namespace())
+        .scalar_subquery()
+    )
 
     async with get_connection() as conn:
         row = (
@@ -329,7 +353,11 @@ async def get_media_alias_enrichment_jobs(
     if media_ids is not None and not media_ids:
         return []
 
-    query = select(media_alias_enrichment_jobs).order_by(media_alias_enrichment_jobs.c.id)
+    query = (
+        select(media_alias_enrichment_jobs)
+        .where(media_alias_enrichment_jobs.c.source_namespace == active_namespace())
+        .order_by(media_alias_enrichment_jobs.c.id)
+    )
     if media_ids is not None:
         query = query.where(media_alias_enrichment_jobs.c.media_id.in_(media_ids))
 
@@ -344,6 +372,7 @@ def _job_from_row(row: Row[Any]) -> MediaAliasEnrichmentJob:
         id=row.id,
         media_id=row.media_id,
         source_revision=row.source_revision,
+        source_namespace=row.source_namespace,
         status=MediaAliasEnrichmentJobStatus(row.status),
         attempt_count=row.attempt_count,
         retry_count=row.retry_count,
@@ -358,3 +387,43 @@ def _job_from_row(row: Row[Any]) -> MediaAliasEnrichmentJob:
         updated_at=row.updated_at,
         finished_at=row.finished_at,
     )
+
+
+async def obsolete_media_alias_enrichment_jobs(*, media_ids: Sequence[int], now: datetime) -> None:
+    if not media_ids:
+        return
+    async with get_connection() as conn:
+        await conn.execute(
+            update(media_alias_enrichment_jobs)
+            .where(
+                media_alias_enrichment_jobs.c.media_id.in_(media_ids),
+                media_alias_enrichment_jobs.c.status.in_(_UNFINISHED_STATUSES),
+            )
+            .values(
+                status=MediaAliasEnrichmentJobStatus.obsolete,
+                lease_token=None,
+                leased_until=None,
+                result_class="storage_changed",
+                finished_at=now,
+                updated_at=now,
+            )
+        )
+
+
+async def obsolete_other_storage_jobs(*, now: datetime) -> None:
+    async with get_connection() as conn:
+        await conn.execute(
+            update(media_alias_enrichment_jobs)
+            .where(
+                media_alias_enrichment_jobs.c.source_namespace != active_namespace(),
+                media_alias_enrichment_jobs.c.status.in_(_UNFINISHED_STATUSES),
+            )
+            .values(
+                status=MediaAliasEnrichmentJobStatus.obsolete,
+                lease_token=None,
+                leased_until=None,
+                result_class="storage_changed",
+                finished_at=now,
+                updated_at=now,
+            )
+        )

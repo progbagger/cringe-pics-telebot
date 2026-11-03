@@ -8,7 +8,7 @@ from time import monotonic
 
 from cringe_pics_telebot.bot.bot import create_bot, dp
 from cringe_pics_telebot.helpers.metrics import configured_metrics
-from cringe_pics_telebot.repositories.media_storage import connected_storage
+from cringe_pics_telebot.repositories.media_storage import connected_storage, get_namespace
 from cringe_pics_telebot.repositories.media_storage.settings import load_media_storage_settings, storage_factory
 from cringe_pics_telebot.repositories.ollama import OllamaClient
 from cringe_pics_telebot.repositories.postgres import connect as connect_postgres
@@ -18,6 +18,7 @@ from cringe_pics_telebot.services.admin_broadcasts import run_admin_broadcasts
 from cringe_pics_telebot.services.data_sync import run_data_sync
 from cringe_pics_telebot.services.media_alias_enrichment import run_media_alias_enrichment
 from cringe_pics_telebot.services.media_alias_enrichment_settings import load_media_alias_enrichment_settings
+from cringe_pics_telebot.services.media_catalog import activate_media_storage
 from cringe_pics_telebot.services.media_delivery_settings import load_media_delivery_max_retries
 from cringe_pics_telebot.services.media_sync import DEFAULT_SYNC_INTERVAL
 from cringe_pics_telebot.services.subscription_broadcasts import (
@@ -81,6 +82,8 @@ async def start_polling(
         await stack.enter_async_context(
             connected_storage(factory=storage_factory(storage_settings), provider=storage_settings.provider)
         )
+
+        await activate_media_storage(await get_namespace())
 
         logger.info("Polling...")
         try:

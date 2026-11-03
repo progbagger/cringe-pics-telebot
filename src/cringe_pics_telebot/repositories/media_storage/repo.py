@@ -10,6 +10,11 @@ logger = logging.getLogger(__name__)
 MAX_URL_CONCURRENCY = 8
 
 
+async def get_namespace() -> str:
+    async with get_connection() as client:
+        return await client.get_namespace()
+
+
 async def list_dir(path: str) -> AsyncIterator[Image]:
     async with get_connection() as client:
         async for image in client.list_dir(path):
@@ -41,8 +46,14 @@ async def get_download_urls(paths: Iterable[str]) -> list[str | None]:
             await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def download_file(*, path: str, max_bytes: int, timeout: timedelta) -> DownloadedFile:
+async def download_file(
+    *, path: str, max_bytes: int, timeout: timedelta, expected_revision: str | None = None
+) -> DownloadedFile:
     async with get_connection() as client:
+        if expected_revision is not None:
+            return await client.download_file(
+                path=path, max_bytes=max_bytes, timeout=timeout, expected_revision=expected_revision
+            )
         return await client.download_file(path=path, max_bytes=max_bytes, timeout=timeout)
 
 

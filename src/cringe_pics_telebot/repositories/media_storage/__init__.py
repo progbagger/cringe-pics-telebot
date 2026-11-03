@@ -14,5 +14,6 @@ from .models import UnsafeMoveError as UnsafeMoveError
 from .repo import create_directory as create_directory
 from .repo import download_file as download_file
 from .repo import get_download_urls as get_download_urls
+from .repo import get_namespace as get_namespace
 from .repo import list_dir as list_dir
 from .repo import move_resource as move_resource

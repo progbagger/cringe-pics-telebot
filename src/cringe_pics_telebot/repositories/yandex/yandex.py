@@ -62,6 +62,17 @@ class YandexS3Client:
     async def __aexit__(self, *args: Any, **kwargs: Any) -> None:
         await self._exit_stack.__aexit__(*args, **kwargs)
 
+    async def get_namespace(self) -> str:
+        async with self._session.get(
+            self._create_url("/resources", base_url=self._api_base_url),
+            params={"path": "app:/", "fields": "resource_id"},
+        ) as response:
+            resource_id = (await response.json()).get("resource_id")
+        if not isinstance(resource_id, str) or not resource_id:
+            raise YandexOperationFailedError("Yandex application root has no resource_id")
+
+        return f"yandex:{hashlib.sha256(resource_id.encode()).hexdigest()}"
+
     @classmethod
     def _create_url(cls, path: str, *, base_url: str | None = None) -> str:
         """Создаёт URL для обращения в API Яндекс.Диска.
@@ -132,6 +143,7 @@ class YandexS3Client:
                             source_revision=resource_revision(item),
                             size=item["size"],
                             modified_at=modified_at,
+                            content_sha256=content_sha256(item.get("sha256")),
                         )
 
                     items_count += 1
@@ -165,6 +177,7 @@ class YandexS3Client:
         path: str,
         max_bytes: int,
         timeout: timedelta,
+        expected_revision: str | None = None,
     ) -> DownloadedFile:
         if max_bytes <= 0:
             raise ValueError("Yandex download byte limit must be positive")
@@ -172,6 +185,8 @@ class YandexS3Client:
             raise ValueError("Yandex download timeout must be positive")
 
         async with asyncio.timeout(timeout.total_seconds()):
+            if expected_revision is not None:
+                await self._check_revision(path, expected_revision)
             url = await self.get_download_url(path)
             if self._download_session is None:
                 self._download_session = await self._exit_stack.enter_async_context(
@@ -192,10 +207,21 @@ class YandexS3Client:
                         )
                     content.extend(chunk)
 
+                if expected_revision is not None:
+                    await self._check_revision(path, expected_revision)
                 return DownloadedFile(
                     content=bytes(content),
                     content_type=response.headers.get("Content-Type"),
                 )
+
+    async def _check_revision(self, path: str, expected_revision: str) -> None:
+        async with self._session.get(
+            self._create_url("/resources", base_url=self._api_base_url),
+            params={"path": self._get_path_with_app(path), "fields": "sha256,md5,size,modified"},
+        ) as response:
+            revision = resource_revision(await response.json())
+        if revision != expected_revision:
+            raise YandexOperationFailedError("Media source changed during download")
 
     async def create_directory(self, path: str) -> None:
         async with self._session.put(
@@ -285,3 +311,9 @@ def resource_revision(resource: dict[str, Any]) -> str:
 
     payload = json.dumps(metadata, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     return f"metadata-sha256:{hashlib.sha256(payload.encode()).hexdigest()}"
+
+
+def content_sha256(value: object) -> str | None:
+    if isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdefABCDEF" for char in value):
+        return value.lower()
+    return None

@@ -1,9 +1,10 @@
 import asyncio
+import hashlib
 import logging
 import tempfile
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path, PurePosixPath
 
@@ -107,10 +108,21 @@ async def deduplicate_category_media(
     finally:
         await _run_blocking(temporary_directory.cleanup)
 
+    hashes = {(image.path, image.source_revision): image.content_sha256 for image in images_by_path.values()}
     if not result.groups:
-        return MediaDeduplicationResult(images=tuple(images))
+        return MediaDeduplicationResult(
+            images=tuple(
+                replace(image, content_sha256=hashes.get((image.path, image.source_revision), image.content_sha256))
+                for image in images
+            )
+        )
 
-    confirmed_images = tuple([image async for image in list_dir(category_directory)])
+    confirmed_images = tuple(
+        [
+            replace(image, content_sha256=hashes.get((image.path, image.source_revision), image.content_sha256))
+            async for image in list_dir(category_directory)
+        ]
+    )
     return MediaDeduplicationResult(
         images=confirmed_images,
         groups=result.groups,
@@ -152,6 +164,7 @@ async def _download_candidates(
                 path=image.path,
                 max_bytes=settings.max_file_bytes,
                 timeout=settings.download_timeout,
+                **({"expected_revision": image.source_revision} if image.content_sha256 is None else {}),
             )
         except asyncio.CancelledError:
             raise
@@ -177,7 +190,8 @@ async def _download_candidates(
                 compare_visually=image.mime_type.startswith("image/") and image.mime_type != "image/gif",
             )
         )
-        images_by_path[local_path] = image
+        digest = await asyncio.to_thread(hashlib.sha256, downloaded.content) if image.content_sha256 is None else None
+        images_by_path[local_path] = replace(image, content_sha256=digest.hexdigest()) if digest is not None else image
 
     return tuple(candidates), images_by_path
 

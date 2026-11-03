@@ -1,21 +1,23 @@
 import asyncio
+import hashlib
 import logging
 import secrets
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from time import monotonic
 
 from cringe_pics_telebot.helpers.metrics import CounterMetric, get_metrics_sink
 from cringe_pics_telebot.repositories import redis as cache
-from cringe_pics_telebot.repositories.media_storage import Image, list_dir
+from cringe_pics_telebot.repositories.media_storage import DownloadTooLargeError, Image, download_file, list_dir
 from cringe_pics_telebot.repositories.postgres import (
     CategoryMediaReconcileResult,
     CategoryMediaSource,
     SubscriptionType,
     TelegramMediaType,
     get_all_subscription_types,
+    get_category_media_by_subscription_types,
 )
 from cringe_pics_telebot.services.media_alias_enrichment_settings import (
     MediaAliasEnrichmentSettings,
@@ -23,6 +25,9 @@ from cringe_pics_telebot.services.media_alias_enrichment_settings import (
 )
 from cringe_pics_telebot.services.media_catalog import reconcile_category_media_snapshot
 from cringe_pics_telebot.services.media_deduplication import (
+    DEFAULT_DOWNLOAD_TIMEOUT,
+    DEFAULT_MAX_CATEGORY_BYTES,
+    DEFAULT_MAX_FILE_BYTES,
     MediaDeduplicationResult,
     deduplicate_category_media,
 )
@@ -229,7 +234,13 @@ async def _synchronize_subscription_type(
     )
     await ensure_lease()
 
-    sources = [source for image in deduplication.images if (source := _category_media_source(image)) is not None]
+    identified = await _identify_content(
+        deduplication.images,
+        subscription_type_id=subscription_type.id,
+        ensure_lease=ensure_lease,
+    )
+    await ensure_lease()
+    sources = [source for image in identified if (source := _category_media_source(image)) is not None]
     catalog = await reconcile_category_media_snapshot(
         subscription_type_id=subscription_type.id,
         sources=sources,
@@ -315,6 +326,7 @@ def _category_media_source(image: Image) -> CategoryMediaSource | None:
         name=image.name,
         mime_type=image.mime_type,
         telegram_media_type=media_type,
+        content_sha256=image.content_sha256,
     )
 
 
@@ -324,3 +336,53 @@ def _validate_interval(interval: timedelta) -> None:
 
 
 class MediaSyncLeaseLost(RuntimeError): ...
+
+
+async def _identify_content(
+    images: tuple[Image, ...],
+    *,
+    subscription_type_id: int,
+    ensure_lease: Callable[[], Awaitable[None]],
+) -> list[Image]:
+    missing = [image for image in images if image.content_sha256 is None]
+    if not missing:
+        return list(images)
+    previous = {
+        media.source_path: media
+        for media in await get_category_media_by_subscription_types(
+            [subscription_type_id],
+            active_only=False,
+        )
+    }
+    identified: list[Image] = []
+    downloaded_total = 0
+    for image in images:
+        if image.content_sha256 is not None:
+            identified.append(image)
+            continue
+        old = previous.get(image.path)
+        if old is not None and old.source_revision == image.source_revision and old.content_sha256 is not None:
+            identified.append(replace(image, content_sha256=old.content_sha256))
+            continue
+        if (
+            image.size is not None and image.size > DEFAULT_MAX_FILE_BYTES
+        ) or downloaded_total >= DEFAULT_MAX_CATEGORY_BYTES:
+            identified.append(image)
+            continue
+        await ensure_lease()
+        byte_limit = min(DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_CATEGORY_BYTES - downloaded_total)
+        try:
+            downloaded = await download_file(
+                path=image.path,
+                max_bytes=byte_limit,
+                timeout=DEFAULT_DOWNLOAD_TIMEOUT,
+                expected_revision=image.source_revision,
+            )
+        except DownloadTooLargeError:
+            downloaded_total += byte_limit
+            identified.append(image)
+            continue
+        downloaded_total += len(downloaded.content)
+        digest = await asyncio.to_thread(hashlib.sha256, downloaded.content)
+        identified.append(replace(image, content_sha256=digest.hexdigest()))
+    return identified

@@ -12,6 +12,7 @@ class Image:
     source_revision: str
     size: int | None = None
     modified_at: datetime | None = None
+    content_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,11 +49,15 @@ class PartialMoveError(StorageOperationFailedError): ...
 
 
 class MediaStorage(Protocol):
+    async def get_namespace(self) -> str: ...
+
     def list_dir(self, path: str) -> AsyncIterator[Image]: ...
 
     async def get_download_url(self, path: str) -> str: ...
 
-    async def download_file(self, *, path: str, max_bytes: int, timeout: timedelta) -> DownloadedFile: ...
+    async def download_file(
+        self, *, path: str, max_bytes: int, timeout: timedelta, expected_revision: str | None = None
+    ) -> DownloadedFile: ...
 
     async def create_directory(self, path: str) -> None: ...
 
