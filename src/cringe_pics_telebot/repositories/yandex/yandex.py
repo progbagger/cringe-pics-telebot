@@ -240,6 +240,7 @@ class YandexS3Client:
         *,
         source_path: str,
         destination_path: str,
+        expected_revision: str | None = None,
         operation_timeout: timedelta = timedelta(minutes=1),
         poll_interval: float = 0.5,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -248,6 +249,9 @@ class YandexS3Client:
             raise ValueError("Yandex move operation timeout must be positive")
         if poll_interval < 0:
             raise ValueError("Yandex move poll interval must not be negative")
+
+        if expected_revision is not None:
+            await self._check_revision(source_path, expected_revision)
 
         async with self._session.post(
             self._create_url("/resources/move", base_url=self._api_base_url),

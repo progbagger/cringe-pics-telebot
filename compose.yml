@@ -40,7 +40,10 @@ services:
       - ./docker/bot/.env
       - ./docker/postgres/.env
       - ./docker/redis/.env
-      - ./docker/yandex/.env
+      - path: ./docker/yandex/.env
+        required: false
+      - path: ./docker/s3/.env
+        required: false
       - path: ./docker/statsd/.env
         required: false
     depends_on:

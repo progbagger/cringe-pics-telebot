@@ -231,6 +231,7 @@ async def _move_duplicates(
                 await ensure_lease()
                 destination = await _move_with_collision_retry(
                     source_path=source.path,
+                    source_revision=source.source_revision,
                     quarantine_directory=quarantine_directory,
                 )
             except asyncio.CancelledError:
@@ -261,13 +262,15 @@ async def _move_duplicates(
     )
 
 
-async def _move_with_collision_retry(*, source_path: str, quarantine_directory: str) -> str:
+async def _move_with_collision_retry(*, source_path: str, source_revision: str, quarantine_directory: str) -> str:
     source = PurePosixPath(source_path)
     for attempt in range(1, MAX_DESTINATION_ATTEMPTS + 1):
         destination_name = source.name if attempt == 1 else f"{source.stem}-{attempt}{source.suffix}"
         destination = str(PurePosixPath(quarantine_directory) / destination_name)
         try:
-            await move_resource(source_path=source_path, destination_path=destination)
+            await move_resource(
+                source_path=source_path, destination_path=destination, expected_revision=source_revision
+            )
         except DestinationExistsError:
             continue
 

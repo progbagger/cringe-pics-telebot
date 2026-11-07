@@ -59,6 +59,7 @@ async def test_exact_duplicates_are_moved_to_excluded_quarantine_and_relisted(
     move_resource.assert_awaited_once_with(
         source_path="day/copy.gif",
         destination_path="day/first-duplicates/copy.gif",
+        expected_revision="sha256:day/copy.gif",
     )
     assert ensure_lease.await_count == 2
 

@@ -62,6 +62,8 @@ async def create_directory(path: str) -> None:
         await client.create_directory(path)
 
 
-async def move_resource(*, source_path: str, destination_path: str) -> None:
+async def move_resource(*, source_path: str, destination_path: str, expected_revision: str | None = None) -> None:
     async with get_connection() as client:
-        await client.move_resource(source_path=source_path, destination_path=destination_path)
+        await client.move_resource(
+            source_path=source_path, destination_path=destination_path, expected_revision=expected_revision
+        )
