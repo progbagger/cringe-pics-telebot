@@ -6,12 +6,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from hamcrest import assert_that, equal_to, has_length, has_properties, is_, same_instance
 
+from cringe_pics_telebot.repositories.media_storage import Image
 from cringe_pics_telebot.repositories.postgres import (
     CategoryMediaReconcileResult,
     SubscriptionType,
     TelegramMediaType,
 )
-from cringe_pics_telebot.repositories.yandex import Image
 from cringe_pics_telebot.services import media_sync
 from cringe_pics_telebot.services.media_deduplication import MediaDeduplicationResult
 
@@ -245,4 +245,5 @@ def _image(path: str, *, mime_type: str = "image/png", size: int | None = None) 
         path=path,
         source_revision=f"sha256:{path}",
         size=size,
+        content_sha256="a" * 64,
     )

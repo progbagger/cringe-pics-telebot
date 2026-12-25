@@ -1,0 +1,31 @@
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: functional
+      POSTGRES_PASSWORD: functional
+      POSTGRES_DB: cringe_pics_telebot_functional
+    ports:
+      - "127.0.0.1:${FUNCTIONAL_POSTGRES_PORT}:5432"
+    restart: "no"
+  redis:
+    build:
+      context: ../../docker/redis
+    environment:
+      REDIS_USERNAME: functional
+      REDIS_PASSWORD: functional
+    ports:
+      - "127.0.0.1:${FUNCTIONAL_REDIS_PORT}:6379"
+    restart: "no"
+  s3:
+    image: rustfs/rustfs:1.0.0-rc.6
+    environment:
+      RUSTFS_ACCESS_KEY: functional-access
+      RUSTFS_SECRET_KEY: functional-secret
+      RUSTFS_CONSOLE_ENABLE: "false"
+    ports:
+      - "127.0.0.1:${FUNCTIONAL_S3_PORT}:9000"
+    command: ["/data"]
+    tmpfs:
+      - /data:uid=10001,gid=10001
+    restart: "no"

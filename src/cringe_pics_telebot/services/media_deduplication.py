@@ -1,15 +1,16 @@
 import asyncio
+import hashlib
 import logging
 import tempfile
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path, PurePosixPath
 
-from cringe_pics_telebot.repositories.yandex import (
+from cringe_pics_telebot.repositories.media_storage import (
+    DestinationExistsError,
     Image,
-    YandexDestinationExistsError,
     create_directory,
     download_file,
     list_dir,
@@ -107,10 +108,21 @@ async def deduplicate_category_media(
     finally:
         await _run_blocking(temporary_directory.cleanup)
 
+    hashes = {(image.path, image.source_revision): image.content_sha256 for image in images_by_path.values()}
     if not result.groups:
-        return MediaDeduplicationResult(images=tuple(images))
+        return MediaDeduplicationResult(
+            images=tuple(
+                replace(image, content_sha256=hashes.get((image.path, image.source_revision), image.content_sha256))
+                for image in images
+            )
+        )
 
-    confirmed_images = tuple([image async for image in list_dir(category_directory)])
+    confirmed_images = tuple(
+        [
+            replace(image, content_sha256=hashes.get((image.path, image.source_revision), image.content_sha256))
+            async for image in list_dir(category_directory)
+        ]
+    )
     return MediaDeduplicationResult(
         images=confirmed_images,
         groups=result.groups,
@@ -152,6 +164,7 @@ async def _download_candidates(
                 path=image.path,
                 max_bytes=settings.max_file_bytes,
                 timeout=settings.download_timeout,
+                **({"expected_revision": image.source_revision} if image.content_sha256 is None else {}),
             )
         except asyncio.CancelledError:
             raise
@@ -177,7 +190,8 @@ async def _download_candidates(
                 compare_visually=image.mime_type.startswith("image/") and image.mime_type != "image/gif",
             )
         )
-        images_by_path[local_path] = image
+        digest = await asyncio.to_thread(hashlib.sha256, downloaded.content) if image.content_sha256 is None else None
+        images_by_path[local_path] = replace(image, content_sha256=digest.hexdigest()) if digest is not None else image
 
     return tuple(candidates), images_by_path
 
@@ -217,6 +231,7 @@ async def _move_duplicates(
                 await ensure_lease()
                 destination = await _move_with_collision_retry(
                     source_path=source.path,
+                    source_revision=source.source_revision,
                     quarantine_directory=quarantine_directory,
                 )
             except asyncio.CancelledError:
@@ -247,14 +262,16 @@ async def _move_duplicates(
     )
 
 
-async def _move_with_collision_retry(*, source_path: str, quarantine_directory: str) -> str:
+async def _move_with_collision_retry(*, source_path: str, source_revision: str, quarantine_directory: str) -> str:
     source = PurePosixPath(source_path)
     for attempt in range(1, MAX_DESTINATION_ATTEMPTS + 1):
         destination_name = source.name if attempt == 1 else f"{source.stem}-{attempt}{source.suffix}"
         destination = str(PurePosixPath(quarantine_directory) / destination_name)
         try:
-            await move_resource(source_path=source_path, destination_path=destination)
-        except YandexDestinationExistsError:
+            await move_resource(
+                source_path=source_path, destination_path=destination, expected_revision=source_revision
+            )
+        except DestinationExistsError:
             continue
 
         return destination

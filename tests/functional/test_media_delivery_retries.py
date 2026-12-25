@@ -100,8 +100,10 @@ class Delivery:
             )
             == 0
         )
-        for row in await self.database.fetch("SELECT id, source_revision FROM category_media"):
-            assert not await self.lease_exists(f"media-materialization:{row['id']}:{row['source_revision']}")
+        for row in await self.database.fetch("SELECT id, source_namespace, source_revision FROM category_media"):
+            assert not await self.lease_exists(
+                f"media-materialization:{row['source_namespace']}:{row['id']}:{row['source_revision']}"
+            )
         assert await self.database.fetchval("SELECT bool_and(is_active) FROM category_media")
 
 

@@ -216,6 +216,15 @@ subscription_category_folder_members = sa.Table(
     sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
 )
 
+media_storage_state = sa.Table(
+    "media_storage_state",
+    _metadata,
+    sa.Column("id", sa.INTEGER, primary_key=True),
+    sa.Column("source_namespace", sa.Text, nullable=False),
+    sa.CheckConstraint("id = 1", name="media_storage_state_singleton"),
+)
+
+
 category_media = sa.Table(
     "category_media",
     _metadata,
@@ -227,6 +236,8 @@ category_media = sa.Table(
         nullable=False,
     ),
     sa.Column("source_path", sa.Text, nullable=False),
+    sa.Column("source_namespace", sa.Text, nullable=False, server_default=sa.text("active_media_storage_namespace()")),
+    sa.Column("content_sha256", sa.Text, nullable=True),
     sa.Column("source_revision", sa.Text, nullable=False),
     sa.Column("name", sa.Text, nullable=False),
     sa.Column("mime_type", sa.Text, nullable=False),
@@ -268,6 +279,20 @@ category_media = sa.Table(
         "is_active",
         "id",
     ),
+    sa.Index("category_media_namespace_idx", "source_namespace", "subscription_type_id"),
+)
+
+
+media_content_cache = sa.Table(
+    "media_content_cache",
+    _metadata,
+    sa.Column("content_sha256", sa.Text, primary_key=True),
+    sa.Column("telegram_media_type", sa.Text, primary_key=True),
+    sa.Column("telegram_file_id", sa.Text, nullable=False),
+    sa.Column("telegram_file_unique_id", sa.Text, nullable=False),
+    sa.Column("materialized_at", sa.DateTime(timezone=True), nullable=False),
+    sa.Column("origin_media_id", sa.BIGINT, sa.ForeignKey(category_media.c.id, ondelete="SET NULL"), nullable=True),
+    sa.CheckConstraint("content_sha256 ~ '^[0-9a-f]{64}$'", name="media_content_cache_sha256"),
 )
 
 
@@ -312,6 +337,7 @@ media_alias_enrichment_jobs = sa.Table(
         sa.ForeignKey(category_media.c.id, ondelete="CASCADE"),
         nullable=False,
     ),
+    sa.Column("source_namespace", sa.Text, nullable=False, server_default=sa.text("active_media_storage_namespace()")),
     sa.Column("source_revision", sa.Text, nullable=False),
     sa.Column(
         "status",
@@ -357,6 +383,7 @@ media_alias_enrichment_jobs = sa.Table(
     ),
     sa.UniqueConstraint(
         "media_id",
+        "source_namespace",
         "source_revision",
         name="media_alias_enrichment_jobs_media_revision_key",
     ),

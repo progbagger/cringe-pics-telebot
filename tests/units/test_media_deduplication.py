@@ -1,5 +1,7 @@
 import asyncio
 from collections.abc import AsyncGenerator
+from dataclasses import replace
+from hashlib import sha256
 from threading import Event
 from unittest.mock import AsyncMock
 
@@ -44,11 +46,20 @@ async def test_exact_duplicates_are_moved_to_excluded_quarantine_and_relisted(
         ensure_lease=ensure_lease,
     )
 
-    assert_that(result, has_properties(groups=1, moved=1, move_failed=0, images=(images[0],)))
+    assert_that(
+        result,
+        has_properties(
+            groups=1,
+            moved=1,
+            move_failed=0,
+            images=(replace(images[0], content_sha256=sha256(b"same-gif").hexdigest()),),
+        ),
+    )
     create_directory.assert_awaited_once_with("day/first-duplicates")
     move_resource.assert_awaited_once_with(
         source_path="day/copy.gif",
         destination_path="day/first-duplicates/copy.gif",
+        expected_revision="sha256:day/copy.gif",
     )
     assert ensure_lease.await_count == 2
 
@@ -106,7 +117,15 @@ async def test_ambiguous_move_failure_is_counted_and_actual_paths_are_relisted(
         ensure_lease=AsyncMock(),
     )
 
-    assert_that(result, has_properties(groups=1, moved=0, move_failed=1, images=(images[0],)))
+    assert_that(
+        result,
+        has_properties(
+            groups=1,
+            moved=0,
+            move_failed=1,
+            images=(replace(images[0], content_sha256=sha256(b"same-gif").hexdigest()),),
+        ),
+    )
 
 
 async def test_download_failure_stops_before_storage_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -196,7 +215,10 @@ async def test_cpu_analysis_does_not_block_event_loop(monkeypatch: pytest.Monkey
 
     release_analysis.set()
     result = await asyncio.wait_for(task, timeout=1)
-    assert_that(result.images, equal_to(images))
+    assert_that(
+        result.images,
+        equal_to(tuple(replace(image, content_sha256=sha256(b"different").hexdigest()) for image in images)),
+    )
 
 
 def _image(path: str, *, mime_type: str = "image/gif", size: int | None = 8) -> Image:

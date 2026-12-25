@@ -1,53 +1,27 @@
 import asyncio
 import hashlib
 import json
-import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import count
 from typing import Any
 
 import aiohttp
 
-from cringe_pics_telebot.helpers.aiohttp_logger_middleware import (
-    aiohttp_logging_middleware_factory,
+from cringe_pics_telebot.repositories.media_storage.models import (
+    DestinationExistsError as YandexDestinationExistsError,
 )
-
-_logger = logging.getLogger(__name__)
-_logger.setLevel(logging.INFO)
-
-
-@dataclass(slots=True, kw_only=True)
-class Image:
-    name: str
-    """Название изображения"""
-    mime_type: str
-    """Мим-тип изображения"""
-    path: str
-    """Путь к изображению в S3"""
-    source_revision: str
-    """Стабильный идентификатор версии содержимого"""
-    size: int | None = None
-    """Размер файла в байтах"""
-    modified_at: datetime | None = None
-    """Время последнего изменения файла"""
-
-
-@dataclass(frozen=True, slots=True)
-class DownloadedFile:
-    content: bytes
-    content_type: str | None
-
-
-class YandexDownloadTooLargeError(ValueError): ...
-
-
-class YandexDestinationExistsError(FileExistsError): ...
-
-
-class YandexOperationFailedError(RuntimeError): ...
+from cringe_pics_telebot.repositories.media_storage.models import (
+    DownloadedFile,
+    Image,
+)
+from cringe_pics_telebot.repositories.media_storage.models import (
+    DownloadTooLargeError as YandexDownloadTooLargeError,
+)
+from cringe_pics_telebot.repositories.media_storage.models import (
+    StorageOperationFailedError as YandexOperationFailedError,
+)
 
 
 class YandexS3Client:
@@ -76,7 +50,7 @@ class YandexS3Client:
                 aiohttp.ClientSession(
                     raise_for_status=True,
                     headers={"Authorization": f"OAuth {self._token}"},
-                    middlewares=[aiohttp_logging_middleware_factory(_logger)],
+                    timeout=aiohttp.ClientTimeout(total=60),
                 )
             )
             self._exit_stack = stack.pop_all()
@@ -87,6 +61,17 @@ class YandexS3Client:
 
     async def __aexit__(self, *args: Any, **kwargs: Any) -> None:
         await self._exit_stack.__aexit__(*args, **kwargs)
+
+    async def get_namespace(self) -> str:
+        async with self._session.get(
+            self._create_url("/resources", base_url=self._api_base_url),
+            params={"path": "app:/", "fields": "resource_id"},
+        ) as response:
+            resource_id = (await response.json()).get("resource_id")
+        if not isinstance(resource_id, str) or not resource_id:
+            raise YandexOperationFailedError("Yandex application root has no resource_id")
+
+        return f"yandex:{hashlib.sha256(resource_id.encode()).hexdigest()}"
 
     @classmethod
     def _create_url(cls, path: str, *, base_url: str | None = None) -> str:
@@ -158,6 +143,7 @@ class YandexS3Client:
                             source_revision=resource_revision(item),
                             size=item["size"],
                             modified_at=modified_at,
+                            content_sha256=content_sha256(item.get("sha256")),
                         )
 
                     items_count += 1
@@ -191,6 +177,7 @@ class YandexS3Client:
         path: str,
         max_bytes: int,
         timeout: timedelta,
+        expected_revision: str | None = None,
     ) -> DownloadedFile:
         if max_bytes <= 0:
             raise ValueError("Yandex download byte limit must be positive")
@@ -198,6 +185,8 @@ class YandexS3Client:
             raise ValueError("Yandex download timeout must be positive")
 
         async with asyncio.timeout(timeout.total_seconds()):
+            if expected_revision is not None:
+                await self._check_revision(path, expected_revision)
             url = await self.get_download_url(path)
             if self._download_session is None:
                 self._download_session = await self._exit_stack.enter_async_context(
@@ -218,10 +207,21 @@ class YandexS3Client:
                         )
                     content.extend(chunk)
 
+                if expected_revision is not None:
+                    await self._check_revision(path, expected_revision)
                 return DownloadedFile(
                     content=bytes(content),
                     content_type=response.headers.get("Content-Type"),
                 )
+
+    async def _check_revision(self, path: str, expected_revision: str) -> None:
+        async with self._session.get(
+            self._create_url("/resources", base_url=self._api_base_url),
+            params={"path": self._get_path_with_app(path), "fields": "sha256,md5,size,modified"},
+        ) as response:
+            revision = resource_revision(await response.json())
+        if revision != expected_revision:
+            raise YandexOperationFailedError("Media source changed during download")
 
     async def create_directory(self, path: str) -> None:
         async with self._session.put(
@@ -240,6 +240,7 @@ class YandexS3Client:
         *,
         source_path: str,
         destination_path: str,
+        expected_revision: str | None = None,
         operation_timeout: timedelta = timedelta(minutes=1),
         poll_interval: float = 0.5,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -248,6 +249,9 @@ class YandexS3Client:
             raise ValueError("Yandex move operation timeout must be positive")
         if poll_interval < 0:
             raise ValueError("Yandex move poll interval must not be negative")
+
+        if expected_revision is not None:
+            await self._check_revision(source_path, expected_revision)
 
         async with self._session.post(
             self._create_url("/resources/move", base_url=self._api_base_url),
@@ -290,9 +294,9 @@ class YandexS3Client:
             if status == "success":
                 return
             if status == "failed":
-                raise YandexOperationFailedError(f"Yandex move operation failed: {payload}")
+                raise YandexOperationFailedError("Yandex move operation failed")
             if status != "in-progress":
-                raise YandexOperationFailedError(f"Yandex move operation returned unknown status: {payload}")
+                raise YandexOperationFailedError("Yandex move operation returned unknown status")
 
             await sleep(poll_interval)
 
@@ -311,3 +315,9 @@ def resource_revision(resource: dict[str, Any]) -> str:
 
     payload = json.dumps(metadata, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
     return f"metadata-sha256:{hashlib.sha256(payload.encode()).hexdigest()}"
+
+
+def content_sha256(value: object) -> str | None:
+    if isinstance(value, str) and len(value) == 64 and all(char in "0123456789abcdefABCDEF" for char in value):
+        return value.lower()
+    return None

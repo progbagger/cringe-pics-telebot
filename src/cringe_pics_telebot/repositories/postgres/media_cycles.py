@@ -165,3 +165,19 @@ async def release_user_media_cycle_reservation(
             )
         ).one_or_none()
         return row is not None
+
+
+async def delete_media_cycle_entries_for_media(media_id: int) -> None:
+    async with get_connection() as conn:
+        await conn.execute(delete(user_media_cycle_entries).where(user_media_cycle_entries.c.media_id == media_id))
+
+
+async def clear_media_cycle_last_media(media_id: int) -> None:
+    async with get_connection() as conn:
+        await conn.execute(
+            update(user_media_cycle_states)
+            .where(
+                user_media_cycle_states.c.last_media_id == media_id,
+            )
+            .values(last_media_id=None)
+        )

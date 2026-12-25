@@ -35,6 +35,7 @@ class FakeYandex:
         self._url_barriers: dict[str, asyncio.Event] = {}
         self._active_urls = 0
         self._max_active_urls = 0
+        self._root_resource_id = "functional-root"
 
     async def healthcheck(self, request: web.Request) -> web.Response:
         return web.json_response({"ok": True})
@@ -56,6 +57,11 @@ class FakeYandex:
         self._directory_overrides.clear()
         self._failed_directories.clear()
         self._downloads.clear()
+        self._root_resource_id = "functional-root"
+        return web.json_response({"ok": True})
+
+    async def configure_source(self, request: web.Request) -> web.Response:
+        self._root_resource_id = (await request.json())["resource_id"]
         return web.json_response({"ok": True})
 
     async def configure_directory(self, request: web.Request) -> web.Response:
@@ -101,6 +107,18 @@ class FakeYandex:
 
     async def resources(self, request: web.Request) -> web.Response:
         params = dict(request.query)
+        if params.get("fields") == "resource_id":
+            self._requests.append({"method": "resources/root", "params": params})
+            return web.json_response({"resource_id": self._root_resource_id})
+        if params.get("fields") == "sha256,md5,size,modified":
+            self._requests.append({"method": "resources/metadata", "params": params})
+            path = params["path"].removeprefix("app:/")
+            directory, name = path.rsplit("/", 1)
+            images = self._directory_overrides.get(directory, [{"name": name}])
+            image = next((image for image in images if image["name"] == name), None)
+            if image is None:
+                raise web.HTTPNotFound()
+            return web.json_response(self._resource(directory, image))
         self._requests.append({"method": "resources", "params": params})
 
         directory = params.get("path", "app:/functional").removeprefix("app:/").strip("/")
@@ -242,6 +260,7 @@ def create_app() -> web.Application:
     app.router.add_get("/test/requests", fake.list_requests)
     app.router.add_get("/test/directory", fake.directory_state)
     app.router.add_post("/test/reset", fake.reset)
+    app.router.add_post("/test/source", fake.configure_source)
     app.router.add_post("/test/directory", fake.configure_directory)
     app.router.add_post("/test/download", fake.configure_download)
     app.router.add_post("/test/release-download", fake.release_download)

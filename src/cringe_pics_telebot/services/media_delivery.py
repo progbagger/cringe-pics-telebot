@@ -14,6 +14,7 @@ from cringe_pics_telebot.bot.media import (
     get_message_media_file_ids,
 )
 from cringe_pics_telebot.repositories import redis as cache
+from cringe_pics_telebot.repositories.media_storage import get_download_urls
 from cringe_pics_telebot.repositories.postgres import (
     CategoryMedia,
     get_category_media,
@@ -21,7 +22,10 @@ from cringe_pics_telebot.repositories.postgres import (
     materialize_category_media,
     transaction,
 )
-from cringe_pics_telebot.repositories.yandex import get_download_urls
+from cringe_pics_telebot.repositories.postgres.entities.category_media import MediaMaterialization
+from cringe_pics_telebot.repositories.postgres.media_storage import (
+    cache_content_materialization,
+)
 from cringe_pics_telebot.services.random_image import CachedMedia, LinkedMedia
 
 logger = logging.getLogger(__name__)
@@ -129,12 +133,20 @@ async def _materialize_delivered_media(media: CategoryMedia, *, receipt: MediaDe
             expected_type=media.telegram_media_type,
         )
         async with transaction():
-            await materialize_category_media(
+            materialized = await materialize_category_media(
                 media_id=media.id,
                 source_revision=media.source_revision,
                 telegram_file_id=telegram_file_id,
                 telegram_file_unique_id=telegram_file_unique_id,
             )
+            if materialized is not None and materialized.content_sha256 is not None:
+                assert materialized.materialized_at is not None
+                await cache_content_materialization(
+                    digest=materialized.content_sha256,
+                    media_type=materialized.telegram_media_type,
+                    value=MediaMaterialization(telegram_file_id, telegram_file_unique_id, materialized.materialized_at),
+                    media_id=materialized.id,
+                )
     except asyncio.CancelledError:
         raise
     except Exception as error:
@@ -165,12 +177,16 @@ async def _get_current_media(media_id: int) -> CategoryMedia:
 
 
 def _ensure_same_active_revision(current: CategoryMedia, *, expected: CategoryMedia) -> None:
-    if not current.is_active or current.source_revision != expected.source_revision:
+    if (
+        not current.is_active
+        or current.source_revision != expected.source_revision
+        or current.source_namespace != expected.source_namespace
+    ):
         raise MediaUnavailableError(current.id)
 
 
 def _materialization_lease_key(media: CategoryMedia) -> str:
-    return f"media-materialization:{media.id}:{media.source_revision}"
+    return f"media-materialization:{media.source_namespace}:{media.id}:{media.source_revision}"
 
 
 def _cached_media(media: CategoryMedia) -> CachedMedia:

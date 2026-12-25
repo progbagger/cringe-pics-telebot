@@ -2,6 +2,7 @@ import random
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+from cringe_pics_telebot.repositories.media_storage import get_download_urls
 from cringe_pics_telebot.repositories.postgres import (
     CategoryMedia,
     SubscriptionType,
@@ -9,7 +10,6 @@ from cringe_pics_telebot.repositories.postgres import (
     find_category_media_by_search_terms,
     get_category_media_by_subscription_types,
 )
-from cringe_pics_telebot.repositories.yandex import get_download_urls
 from cringe_pics_telebot.services.random_image import CachedMedia, LinkedMedia
 
 from .inline_metrics import (
@@ -203,7 +203,7 @@ async def _search_catalog_media(
 async def _get_media_urls(paths: list[str]) -> list[str | None]:
     metrics = get_inline_query_metrics()
     if metrics is not None:
-        metrics.counts.yandex_calls += len(paths)
+        metrics.record_storage_calls(len(paths))
     return await get_download_urls(paths)
 
 

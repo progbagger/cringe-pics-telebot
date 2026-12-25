@@ -22,6 +22,7 @@ class CategoryMediaSource:
     name: str
     mime_type: str
     telegram_media_type: TelegramMediaType
+    content_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +42,15 @@ class CategoryMedia:
     materialized_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    source_namespace: str = "yandex:legacy"
+    content_sha256: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MediaMaterialization:
+    telegram_file_id: str
+    telegram_file_unique_id: str
+    materialized_at: datetime
 
 
 @dataclass(frozen=True, slots=True)

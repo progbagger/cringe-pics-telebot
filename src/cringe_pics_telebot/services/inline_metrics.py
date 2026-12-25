@@ -19,6 +19,7 @@ from cringe_pics_telebot.helpers.metrics import (
     TimingMetric,
     get_metrics_sink,
 )
+from cringe_pics_telebot.repositories.media_storage import get_provider
 
 logger = logging.getLogger(__name__)
 
@@ -42,7 +43,9 @@ class InlineQueryCounts:
     results_prepared: int = 0
     results_sent: int = 0
     postgres_calls: int = 0
+    storage_calls: int = 0
     yandex_calls: int = 0
+    s3_calls: int = 0
     redis_calls: int = 0
     telegram_calls: int = 0
     retries: int = 0
@@ -101,6 +104,11 @@ class InlineQueryMetrics:
         finally:
             elapsed_ms = (self._clock() - started_at) * 1_000
             self._stage_durations_ms[name] = self._stage_durations_ms.get(name, 0) + elapsed_ms
+
+    def record_storage_calls(self, count: int) -> None:
+        self.counts.storage_calls += count
+        field_name = f"{get_provider()}_calls"
+        setattr(self.counts, field_name, getattr(self.counts, field_name) + count)
 
     def set_outcome(self, outcome: str) -> None:
         self._outcome = outcome
@@ -221,7 +229,9 @@ class InlineQueryMetrics:
                 CounterMetric("inline.results.prepared", self.counts.results_prepared),
                 CounterMetric("inline.results.sent", self.counts.results_sent),
                 CounterMetric("inline.dependencies.postgres.calls", self.counts.postgres_calls),
+                CounterMetric("inline.dependencies.storage.calls", self.counts.storage_calls),
                 CounterMetric("inline.dependencies.yandex.calls", self.counts.yandex_calls),
+                CounterMetric("inline.dependencies.s3.calls", self.counts.s3_calls),
                 CounterMetric("inline.dependencies.redis.calls", self.counts.redis_calls),
                 CounterMetric("inline.dependencies.telegram.calls", self.counts.telegram_calls),
                 CounterMetric("inline.retries", self.counts.retries),

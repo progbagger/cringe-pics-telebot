@@ -30,6 +30,7 @@ class MediaAliasEnrichmentJob:
     created_at: datetime
     updated_at: datetime
     finished_at: datetime | None
+    source_namespace: str = "yandex:legacy"
 
 
 @dataclass(frozen=True, slots=True)

@@ -8,15 +8,17 @@ from time import monotonic
 
 from cringe_pics_telebot.bot.bot import create_bot, dp
 from cringe_pics_telebot.helpers.metrics import configured_metrics
+from cringe_pics_telebot.repositories.media_storage import connected_storage, get_namespace
+from cringe_pics_telebot.repositories.media_storage.settings import load_media_storage_settings, storage_factory
 from cringe_pics_telebot.repositories.ollama import OllamaClient
 from cringe_pics_telebot.repositories.postgres import connect as connect_postgres
 from cringe_pics_telebot.repositories.redis import connect as connect_redis
-from cringe_pics_telebot.repositories.yandex import connect as connect_yandex
 from cringe_pics_telebot.services.admin_broadcasts import DEFAULT_CHECK_INTERVAL as ADMIN_BROADCAST_CHECK_INTERVAL
 from cringe_pics_telebot.services.admin_broadcasts import run_admin_broadcasts
 from cringe_pics_telebot.services.data_sync import run_data_sync
 from cringe_pics_telebot.services.media_alias_enrichment import run_media_alias_enrichment
 from cringe_pics_telebot.services.media_alias_enrichment_settings import load_media_alias_enrichment_settings
+from cringe_pics_telebot.services.media_catalog import activate_media_storage
 from cringe_pics_telebot.services.media_delivery_settings import load_media_delivery_max_retries
 from cringe_pics_telebot.services.media_sync import DEFAULT_SYNC_INTERVAL
 from cringe_pics_telebot.services.subscription_broadcasts import (
@@ -50,24 +52,6 @@ async def _connect_postgres() -> AsyncGenerator:
 
 
 @asynccontextmanager
-async def _create_yandex_client() -> AsyncGenerator:
-    logger.info("Connecting to Yandex...")
-    try:
-        yandex_key = os.environ["YANDEX_DISK_TOKEN"]
-    except KeyError:
-        logger.exception("Failed to get Yandex token")
-        raise
-    else:
-        connect_yandex(
-            yandex_key,
-            api_base_url=os.environ.get("YANDEX_DISK_API_BASE_URL"),
-        )
-    logger.info("Connected to the Yandex!")
-
-    yield
-
-
-@asynccontextmanager
 async def _connect_redis() -> AsyncGenerator:
     logger.info("Connecting to Redis...")
     username = os.environ.get("REDIS_USERNAME", "default")
@@ -86,13 +70,20 @@ async def start_polling(
     admin_broadcast_now: TimeProvider | None = None,
     main_keyboard_clock: Callable[[], float] = monotonic,
 ) -> None:
+    storage_settings = load_media_storage_settings()
     media_delivery_max_retries = load_media_delivery_max_retries()
     enrichment_settings = await load_media_alias_enrichment_settings()
-    connectors = (_connect_postgres, _create_yandex_client, _connect_redis)
+    connectors = (_connect_postgres, _connect_redis)
     async with AsyncExitStack() as stack:
         stack.enter_context(configured_metrics())
         for connector in connectors:
             await stack.enter_async_context(connector())
+
+        await stack.enter_async_context(
+            connected_storage(factory=storage_factory(storage_settings), provider=storage_settings.provider)
+        )
+
+        await activate_media_storage(await get_namespace())
 
         logger.info("Polling...")
         try:

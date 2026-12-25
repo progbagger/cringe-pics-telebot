@@ -35,7 +35,7 @@ def test_inline_metrics_emit_correlated_stage_scenario_and_dependency_data(
             metrics.counts.results_prepared = 2
             metrics.counts.results_sent = 2
             metrics.counts.postgres_calls = 2
-            metrics.counts.yandex_calls = 2
+            metrics.record_storage_calls(2)
             metrics.counts.telegram_calls = 1
             metrics.set_outcome("partial_error")
 
@@ -88,6 +88,8 @@ def test_inline_metrics_emit_correlated_stage_scenario_and_dependency_data(
                     "url_failures": 1,
                     "url_successes": 1,
                     "yandex_calls": 2,
+                    "s3_calls": 0,
+                    "storage_calls": 2,
                 },
                 "durations_ms": {"categories.lookup": 100.0, "total": 500.0},
                 "event": "inline_query_metrics",
