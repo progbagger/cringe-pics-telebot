@@ -283,6 +283,62 @@ async def test_s3_private_media_sync_presigned_download_and_cached_delivery(
         assert await s3_database.fetchval("SELECT telegram_file_id FROM category_media") == file_id
 
 
+@pytest.mark.parametrize(
+    ("name", "content_type"),
+    [
+        ("Фото.heic", "image/heic"),
+        ("Фото.HEIC", "application/octet-stream"),
+        ("Фото.heic", None),
+    ],
+    ids=["explicit-mime", "generic-mime", "default-mime"],
+)
+async def test_s3_sync_keeps_heic_as_an_active_photo_and_links_original(
+    reset_dependency_state: Callable[[tuple[FunctionalSubscriptionType, ...]], Awaitable[None]],
+    s3_objects: tuple[Any, str],
+    s3_database: asyncpg.Connection,
+    start_s3_bot: Callable[..., AbstractAsyncContextManager[FakeTelegramServer]],
+    name: str,
+    content_type: str | None,
+) -> None:
+    # arrange
+    client, bucket = s3_objects
+    await reset_dependency_state((FunctionalSubscriptionType(1, "/storage", None, "storage"),))
+    content = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic"
+    parameters = {"ContentType": content_type} if content_type is not None else {}
+    await client.put_object(Bucket=bucket, Key=f"root/storage/{name}", Body=content, **parameters)
+
+    logs: list[str] = []
+
+    async def synced() -> None:
+        assert any("Finished media catalog sync" in line for line in logs)
+
+    # act
+    async with start_s3_bot(bucket, logs=logs) as telegram:
+        await _wait_until_ready(synced, "HEIC catalog sync")
+        await telegram.push_message(text="/storage")
+        delivery = await telegram.wait_for_request("editMessageMedia")
+
+        # assert
+        row = await s3_database.fetchrow(
+            "SELECT source_path, mime_type, telegram_media_type, is_active FROM category_media"
+        )
+        assert row is not None
+        assert_that(
+            dict(row),
+            has_entries(
+                source_path=f"storage/{name}",
+                mime_type="image/heic",
+                telegram_media_type="photo",
+                is_active=True,
+            ),
+        )
+        media = delivery["payload"]["media"]
+        assert media["type"] == "photo"
+        async with aiohttp.ClientSession() as http, http.get(media["media"]) as response:
+            assert response.status == 200
+            assert_that(await response.read(), equal_to(content))
+
+
 async def test_versioned_s3_quarantine_either_moves_safely_or_reports_unsupported_conditions(
     reset_dependency_state: Callable[[tuple[FunctionalSubscriptionType, ...]], Awaitable[None]],
     s3_objects: tuple[Any, str],
