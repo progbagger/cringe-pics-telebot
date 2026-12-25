@@ -1,0 +1,14 @@
+[Unit]
+Description=Deployment requests for cringe-pics-telebot
+
+[Socket]
+ListenStream=/run/cringe-pics-deploy.sock
+SocketUser=root
+SocketGroup=deploy-cringe-pics
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

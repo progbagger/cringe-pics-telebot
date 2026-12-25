@@ -1,0 +1,16 @@
+[Unit]
+Description=Deploy a checked revision of cringe-pics-telebot
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=exec
+User=root
+ExecStart=/usr/bin/python3.14 -I /usr/local/libexec/cringe-pics-deploy.py serve
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+StateDirectory=cringe-pics-deploy
+StateDirectoryMode=0700
+UMask=0022
+RuntimeMaxSec=25min

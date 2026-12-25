@@ -549,17 +549,75 @@ Workflow **Deploy over SSH** автоматически обновляет се�
 - `pyproject.toml` или `uv.lock`;
 - `compose.yml`.
 
-Изменения только в документации, тестах и служебных файлах деплой не запускают. Workflow также можно запустить вручную через `workflow_dispatch`; ручной запуск не зависит от списка изменённых файлов.
+Изменения только в документации, тестах и инфраструктуре деплоя не запускают выкладку. Владелец репозитория может запустить **Actions → Deploy over SSH → Run workflow → main**; сервер получит SHA ветки на момент запуска. При автоматическом запуске передаётся SHA, прошедший CI.
 
-В GitHub environment с именем **Deploy** нужно создать secrets:
+Actions отправляет по SSH команду `deploy <полный SHA>`. На Raspberry Pi принудительная SSH-команда передаёт SHA через Unix-сокет локальному исполнителю systemd. Исполнитель проверяет принадлежность коммита `origin/main`, останавливает прежнего бота, применяет Alembic из нужного checkout и дожидается `healthy` нового контейнера. Выкладки выполняются по одной; уже работающий SHA и версии старше начатой выкладки пропускаются.
 
-- `DEPLOY_HOST` — адрес сервера;
-- `DEPLOY_USER` — SSH-пользователь;
-- `DEPLOY_SSH_KEY` — приватный SSH-ключ;
-- `DEPLOY_PORT` — SSH-порт, если используется не `22`;
-- `DEPLOY_PATH` — путь к checkout репозитория на сервере, если он отличается от `cringe-pics-telebot`.
+### Настройка Raspberry Pi
 
-Перед первым автоматическим деплоем репозиторий, `.env`-файлы, категории PostgreSQL и медиа в выбранном хранилище нужно подготовить вручную по инструкции выше. Workflow разворачивает конкретный commit, применяет миграции отдельным one-shot контейнером и перезапускает сервисы через Docker Compose.
+1. Дождитесь мержа и зелёного CI в `main`, прежде чем переключать действующую установку. Для нового checkout используйте каталог под контролем `root`: на Pi старый родительский каталог `/opt/apps` доступен на запись общей учётке `deploy`.
+
+   ```bash
+   sudo install -d -o root -g root -m 0750 /srv/cringe-pics-telebot
+   sudo -H git clone --single-branch --branch main \
+     https://github.com/progbagger/cringe-pics-telebot.git /srv/cringe-pics-telebot
+   printf '%s\n' '/compose.override.yml' |
+     sudo tee -a /srv/cringe-pics-telebot/.git/info/exclude >/dev/null
+   ```
+
+   Для существующей установки проверьте и перенесите в новый checkout нужные `.env`-файлы и `compose.override.yml`, сохранив относительные пути и закрыв доступ к файлам (`root:root`, `0600`). Проверьте в override абсолютные пути и сохраните production healthcheck бота. Не копируйте прежний `.git` и SQL-дампы. Исполнитель использует постоянное имя проекта `cringe-pics-telebot`; убедитесь, что действующему PostgreSQL принадлежит том `cringe-pics-telebot_pg-data`. Доверенные `compose.yml` из защищённой `main` и локальный override управляют rootful Docker; изменения этих файлов требуют ревью.
+
+2. На хосте с Docker Compose, systemd и `/usr/bin/python3.14` создайте выделенную учётку с собственной группой и без пароля. Не добавляйте её в `docker` или группы с административными правами. Установите публичный ключ этого workflow в `/etc/ssh/authorized_keys/deploy-cringe-pics` одной строкой `restrict <публичный ключ>`; каталог и файл должны принадлежать `root` с правами `0755` и `0644` соответственно.
+
+   ```bash
+   sudo groupadd --system deploy-cringe-pics
+   sudo useradd --system --gid deploy-cringe-pics --home-dir /var/lib/deploy-cringe-pics \
+     --no-create-home --shell /bin/sh --password '*' deploy-cringe-pics
+   sudo install -d -o root -g root -m 0755 /var/lib/deploy-cringe-pics /etc/ssh/authorized_keys
+   ```
+
+   Добавьте в `/etc/ssh/sshd_config.d/90-cringe-pics-deploy.conf`:
+
+   ```sshconfig
+   Match User deploy-cringe-pics
+       AuthenticationMethods publickey
+       AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+       ForceCommand /usr/bin/python3.14 -I /usr/local/libexec/cringe-pics-deploy.py request
+       DisableForwarding yes
+       PermitTTY no
+       PermitUserRC no
+   Match all
+   ```
+
+3. Из проверенного checkout установите исполнитель и юниты systemd. Их копии на хосте обновляет администратор: переключение SHA бота не переустанавливает SSH-ограничение или серверный исполнитель.
+
+   ```bash
+   directory=/srv/cringe-pics-telebot
+   sudo install -o root -g root -m 0644 "$directory/deploy/cringe-pics-deploy.py" /usr/local/libexec/
+   sudo install -o root -g root -m 0644 \
+     "$directory/deploy/cringe-pics-deploy.socket" "$directory/deploy/cringe-pics-deploy@.service" \
+     /etc/systemd/system/
+   sudo systemd-analyze verify /etc/systemd/system/cringe-pics-deploy.socket /etc/systemd/system/cringe-pics-deploy@.service
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now cringe-pics-deploy.socket
+   sudo /usr/sbin/sshd -t && sudo systemctl reload ssh
+   ```
+
+### Переключение Actions на новый ключ
+
+В GitHub Environment **Deploy** разрешите только защищённую ветку `main`. Для выкладки сразу после зелёного CI не назначайте обязательных ревьюеров для этого Environment. Укажите секреты:
+
+| Секрет | Значение |
+| --- | --- |
+| `DEPLOY_HOST` | SSH-адрес Raspberry Pi |
+| `DEPLOY_PORT` | SSH-порт, по умолчанию `22` |
+| `DEPLOY_USER` | `deploy-cringe-pics` |
+| `DEPLOY_SSH_KEY` | Приватный ключ новой учётки для этого workflow |
+| `DEPLOY_SSH_KNOWN_HOSTS` | Строка `known_hosts`, сверенная с ключом Raspberry Pi по доверенному каналу; для нестандартного порта имя имеет вид `[адрес]:порт` |
+
+Убедитесь, что начатые запуски прежнего workflow завершились. Проверьте, что у `deploy-cringe-pics` нет доступа к записи в Docker-сокет (`sudo -u deploy-cringe-pics test ! -w /var/run/docker.sock`), а SSH-вход новым ключом без команды отклоняется. Затем запустите выкладку вручную из `main` и проверьте SHA, статус `healthy` и ответ бота в Telegram. После успешного перехода удалите `DEPLOY_PATH` из Environment **Deploy** и отзовите прежний SSH-ключ этого workflow, сверив его отпечаток и назначение. Общая учётка `deploy` может обслуживать другие проекты.
+
+При ошибке миграции или запуска прежний бот остаётся остановленным. Устраните причину и повторите выкладку из `main`; этап и код ошибки видны в Actions, сообщения исполнителя — в `journalctl -u 'cringe-pics-deploy@*.service'`. Если прерванная миграция оставила контейнер `cringe-pics-telebot-deploy-migrate`, администратор должен проверить его состояние перед повтором. Автоматического отката нет.
 
 Настройки Ollama добавляются в `docker/bot/.env` на сервере вручную, не в GitHub secrets деплоя: workflow не создаёт `.env` и не разворачивает модель. До включения проверьте доступность защищённого vision endpoint из контейнера бота. Если настройки не добавлены, обновление оставляет обогащение выключенным.
 

@@ -25,7 +25,7 @@ jobs:
     steps:
       - name: Check CI result and changed files
         id: eligibility
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const workflowRun = context.payload.workflow_run;
@@ -51,14 +51,15 @@ jobs:
               return;
             }
 
-            if (workflowRun.event !== "push") {
+            const { owner, repo } = context.repo;
+            if (workflowRun.event !== "push" || workflowRun.head_branch !== "main" ||
+                workflowRun.head_repository?.full_name !== `${owner}/${repo}`) {
               await finish(
-                `Deployment skipped: CI was triggered by ${workflowRun.event}, not a push to main.`,
+                "Deployment skipped: CI was not triggered by a push to main in this repository.",
               );
               return;
             }
 
-            const { owner, repo } = context.repo;
             const associatedPulls = await github.paginate(
               github.rest.repos.listPullRequestsAssociatedWithCommit,
               {
@@ -88,18 +89,14 @@ jobs:
               pull_number: pull.number,
               per_page: 100,
             });
-            const deployFiles = files
-              .map((file) => file.filename)
-              .filter(
-                (filename) =>
-                  filename.startsWith("src/") ||
-                  filename.startsWith("docker/") ||
-                  filename.startsWith("alembic/") ||
-                  filename === "alembic.ini" ||
-                  filename === "pyproject.toml" ||
-                  filename === "uv.lock" ||
-                  filename === "compose.yml",
-              );
+            const deployPath = (filename) =>
+              filename.startsWith("src/") ||
+              filename.startsWith("docker/") ||
+              filename.startsWith("alembic/") ||
+              ["alembic.ini", "pyproject.toml", "uv.lock", "compose.yml"].includes(filename);
+            const deployFiles = files.filter(
+              (file) => deployPath(file.filename) || deployPath(file.previous_filename ?? ""),
+            );
 
             if (deployFiles.length === 0) {
               await finish(
@@ -117,11 +114,14 @@ jobs:
     name: Deploy to remote server
     needs: check_deploy
     if: >-
-      ${{ always() &&
-          (github.event_name == 'workflow_dispatch' ||
-           (needs.check_deploy.result == 'success' &&
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+          ((github.event_name == 'workflow_dispatch' &&
+            github.actor_id == github.repository_owner_id &&
+            github.triggering_actor == github.repository_owner) ||
+           (github.event_name == 'workflow_run' && needs.check_deploy.result == 'success' &&
             needs.check_deploy.outputs.should_deploy == 'true')) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     concurrency:
       group: deploy-production
       cancel-in-progress: false
@@ -129,62 +129,15 @@ jobs:
       name: Deploy
 
     steps:
-      - name: Validate required secrets
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Request deployment over SSH
         env:
+          DEPLOY_SHA: ${{ github.event_name == 'workflow_dispatch' && github.sha || needs.check_deploy.outputs.deploy_sha }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-        run: |
-          test -n "$DEPLOY_HOST" || (echo "::error::DEPLOY_HOST secret is required" && exit 1)
-          test -n "$DEPLOY_USER" || (echo "::error::DEPLOY_USER secret is required" && exit 1)
-          test -n "$DEPLOY_SSH_KEY" || (echo "::error::DEPLOY_SSH_KEY secret is required" && exit 1)
-
-      - name: Deploy via SSH
-        uses: appleboy/ssh-action@v1.2.5
-        env:
-          AUTOMATIC_DEPLOY: ${{ github.event_name == 'workflow_run' }}
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          DEPLOY_SHA: ${{ needs.check_deploy.outputs.deploy_sha }}
-        with:
-          host: ${{ secrets.DEPLOY_HOST }}
-          username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
-          port: ${{ secrets.DEPLOY_PORT || '22' }}
-          envs: AUTOMATIC_DEPLOY,DEPLOY_PATH,DEPLOY_SHA
-          script_stop: true
-          script: |
-            cd "${DEPLOY_PATH:-cringe-pics-telebot}"
-
-            git fetch origin main
-            if [ -z "$DEPLOY_SHA" ]; then
-              DEPLOY_SHA="$(git rev-parse origin/main)"
-            fi
-
-            if ! git cat-file -e "$DEPLOY_SHA^{commit}"; then
-              echo "Deployment commit $DEPLOY_SHA is unavailable after fetching origin/main" >&2
-              exit 1
-            fi
-
-            if ! git merge-base --is-ancestor "$DEPLOY_SHA" origin/main; then
-              echo "Deployment commit $DEPLOY_SHA is not contained in origin/main" >&2
-              exit 1
-            fi
-
-            git checkout main
-            CURRENT_SHA="$(git rev-parse HEAD)"
-
-            if [ "$AUTOMATIC_DEPLOY" = "true" ] && [ "$CURRENT_SHA" = "$DEPLOY_SHA" ]; then
-              echo "Commit $DEPLOY_SHA is already deployed; skipping duplicate deployment"
-              exit 0
-            fi
-
-            if [ "$AUTOMATIC_DEPLOY" = "true" ] && git merge-base --is-ancestor "$DEPLOY_SHA" "$CURRENT_SHA"; then
-              echo "Commit $DEPLOY_SHA is older than already deployed $CURRENT_SHA; skipping stale deployment"
-              exit 0
-            fi
-
-            git reset --hard "$DEPLOY_SHA"
-
-            docker compose run --rm bot uv run --isolated --no-dev --group migration alembic upgrade head
-            docker compose up -d --build --remove-orphans --force-recreate
-            docker compose ps
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        run: bash deploy/ssh-deploy.sh
