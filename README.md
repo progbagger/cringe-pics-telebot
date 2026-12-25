@@ -91,39 +91,22 @@ cd cringe-pics-telebot
 
 ### 2. Настроить переменные окружения
 
-Создайте три общих файла и файл настроек выбранного хранилища. Они игнорируются Git и не должны попадать в репозиторий.
+Скопируйте три общих шаблона и заполните токен Telegram и пароли PostgreSQL и Redis вместо `replace-me`. Файлы `.env` игнорируются Git и не должны попадать в репозиторий.
 
-`docker/bot/.env`:
-
-```dotenv
-TELEGRAM_BOT_TOKEN=<токен Telegram-бота>
-```
-
-`docker/postgres/.env`:
-
-```dotenv
-POSTGRES_USER=cringe_bot
-POSTGRES_PASSWORD=<надёжный пароль PostgreSQL>
-POSTGRES_DB=cringe_bot
-POSTGRES_HOST=postgres
-```
-
-`docker/redis/.env`:
-
-```dotenv
-REDIS_USERNAME=cringe_bot
-REDIS_PASSWORD=<надёжный пароль Redis>
-REDIS_HOST=redis
+```bash
+cp docker/bot/.env.example docker/bot/.env
+cp docker/postgres/.env.example docker/postgres/.env
+cp docker/redis/.env.example docker/redis/.env
 ```
 
 #### Выбор хранилища медиа
 
 `MEDIA_STORAGE_PROVIDER` в `docker/bot/.env` принимает `yandex` (по умолчанию) или `s3`. Все процессы одного развёртывания используют один источник. Настройки второго хранилища не требуются.
 
-Для Яндекс Диска создайте `docker/yandex/.env`:
+Для Яндекс Диска скопируйте шаблон и укажите OAuth-токен в `YANDEX_DISK_TOKEN`:
 
-```dotenv
-YANDEX_DISK_TOKEN=<OAuth-токен Яндекс Диска>
+```bash
+cp docker/yandex/.env.example docker/yandex/.env
 ```
 
 Для S3 укажите `MEDIA_STORAGE_PROVIDER=s3` в `docker/bot/.env` и заполните `docker/s3/.env` по образцу `docker/s3/.env.example`. Например, для приватного бакета Garage:
