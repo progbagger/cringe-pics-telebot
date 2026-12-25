@@ -39,6 +39,7 @@ MIME_BY_SUFFIX = {
     "png": "image/png",
     "webp": "image/webp",
     "gif": "image/gif",
+    "heic": "image/heic",
     "bmp": "image/bmp",
     "tif": "image/tiff",
     "tiff": "image/tiff",
