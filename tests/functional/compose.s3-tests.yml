@@ -18,7 +18,7 @@ services:
       - "127.0.0.1:${FUNCTIONAL_REDIS_PORT}:6379"
     restart: "no"
   s3:
-    image: rustfs/rustfs:1.0.0-rc.6
+    image: rustfs/rustfs:1.1.0
     environment:
       RUSTFS_ACCESS_KEY: functional-access
       RUSTFS_SECRET_KEY: functional-secret
