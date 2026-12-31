@@ -35,6 +35,7 @@ from aiogram.methods import (
     TelegramMethod,
 )
 from aiogram.types import (
+    EphemeralMessageParameters,
     ForceReply,
     InlineKeyboardMarkup,
     InputMediaPhoto,
@@ -104,6 +105,14 @@ def test_explicit_markup_has_priority(markup: ReplyMarkupUnion) -> None:
 
 def test_business_message_does_not_receive_main_keyboard() -> None:
     assert main_keyboard_recipient(SendMessage(chat_id=42, text="text", business_connection_id="business")) is None
+
+
+def test_ephemeral_reply_without_chat_id_does_not_receive_main_keyboard() -> None:
+    method = SendRichMessage(
+        rich_message={"blocks": []},
+        ephemeral_message_parameters=EphemeralMessageParameters(callback_query_id="callback"),
+    )
+    assert main_keyboard_recipient(method) is None
 
 
 @pytest.mark.parametrize(

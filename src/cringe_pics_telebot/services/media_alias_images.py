@@ -179,8 +179,11 @@ def _decode_video_frame_at_middle(*, source: bytes, max_frame_pixels: int) -> Im
         else:
             return None
 
-        if stream.width > 0 and stream.height > 0:
-            _validate_frame_dimensions(width=stream.width, height=stream.height, max_frame_pixels=max_frame_pixels)
+        codec_context = stream.codec_context
+        if codec_context.width > 0 and codec_context.height > 0:
+            _validate_frame_dimensions(
+                width=codec_context.width, height=codec_context.height, max_frame_pixels=max_frame_pixels
+            )
 
         try:
             container.seek(target_pts, stream=stream, backward=True, any_frame=False)
@@ -210,8 +213,11 @@ def _decode_first_video_frame(*, source: bytes, max_frame_pixels: int) -> Image.
         if stream is None:
             return None
 
-        if stream.width > 0 and stream.height > 0:
-            _validate_frame_dimensions(width=stream.width, height=stream.height, max_frame_pixels=max_frame_pixels)
+        codec_context = stream.codec_context
+        if codec_context.width > 0 and codec_context.height > 0:
+            _validate_frame_dimensions(
+                width=codec_context.width, height=codec_context.height, max_frame_pixels=max_frame_pixels
+            )
 
         frame = next(iter(container.decode(stream)), None)
         if frame is None:
