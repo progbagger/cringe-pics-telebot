@@ -67,7 +67,7 @@ def main_keyboard_recipient(method: TelegramMethod[TelegramType]) -> int | None:
     if not isinstance(method, _MAIN_KEYBOARD_METHODS) or method.reply_markup is not None:
         return None
 
-    if getattr(method, "business_connection_id", None) is not None:
+    if method.chat_id is None or getattr(method, "business_connection_id", None) is not None:
         return None
 
     try:

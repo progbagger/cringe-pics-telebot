@@ -52,9 +52,9 @@ def _mp4_bytes() -> bytes:
     target = BytesIO()
     with av.open(target, mode="w", format="mp4") as container:
         stream = container.add_stream("mpeg4", rate=1)
-        stream.width = 16
-        stream.height = 16
-        stream.pix_fmt = "yuv420p"
+        stream.codec_context.width = 16
+        stream.codec_context.height = 16
+        stream.codec_context.pix_fmt = "yuv420p"
 
         for color in ((220, 20, 20), (20, 220, 20), (20, 20, 220), (220, 220, 20), (220, 20, 220)):
             image = Image.new("RGB", (16, 16), color)

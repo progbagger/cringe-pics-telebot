@@ -34,8 +34,8 @@ def _media_bytes(mime_type: str, *, seed: str | None = None) -> bytes:
         if mime_type == "video/mp4":
             with av.open(output, mode="w", format="mp4") as container:
                 stream = container.add_stream("mpeg4", rate=1)
-                stream.width = stream.height = 16
-                stream.pix_fmt = "yuv420p"
+                stream.codec_context.width = stream.codec_context.height = 16
+                stream.codec_context.pix_fmt = "yuv420p"
 
                 for color in colors + colors[:2]:
                     with Image.new("RGB", (16, 16), color) as image:
