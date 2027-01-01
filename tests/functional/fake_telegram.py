@@ -1,11 +1,12 @@
 import argparse
 import asyncio
+import base64
 import json
 import time
 from collections import deque
 from typing import Any
 
-from aiohttp import web
+from aiohttp import BodyPartReader, web
 
 
 class FakeTelegram:
@@ -478,6 +479,19 @@ class FakeTelegram:
     async def _read_payload(self, request: web.Request) -> dict[str, Any]:
         if request.can_read_body and request.content_type == "application/json":
             return await request.json()
+
+        if request.content_type == "multipart/form-data":
+            payload: dict[str, Any] = {}
+            async for field in await request.multipart():
+                assert isinstance(field, BodyPartReader) and field.name is not None
+                if field.filename is None:
+                    payload[field.name] = self._decode_form_value(await field.text())
+                else:
+                    payload[field.name] = {
+                        "filename": field.filename,
+                        "content": base64.b64encode(await field.read()).decode("ascii"),
+                    }
+            return payload
 
         if request.can_read_body:
             form = await request.post()

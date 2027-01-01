@@ -44,7 +44,7 @@ from cringe_pics_telebot.services.birthdays import (
     set_manual_birthday,
 )
 from cringe_pics_telebot.services.media_delivery_settings import DEFAULT_MEDIA_DELIVERY_MAX_RETRIES
-from cringe_pics_telebot.services.random_image import CachedMedia, LinkedMedia
+from cringe_pics_telebot.services.random_image import DeliverableMedia
 from cringe_pics_telebot.services.subscriptions import (
     SubscriptionFolderUnavailableError,
     SubscriptionMenuLocationUnavailableError,
@@ -557,6 +557,6 @@ async def unknown_message(message: Message) -> None:
 async def _add_image_to_chat_message(
     *,
     message: Message,
-    image: LinkedMedia | CachedMedia,
+    image: DeliverableMedia,
 ) -> MediaDeliveryReceipt:
     return await add_image_to_message(message=message, image=image)

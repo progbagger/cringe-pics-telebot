@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from time import monotonic
 
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramEntityTooLarge
 from aiogram.types import Message
 
 from cringe_pics_telebot.bot.media import (
@@ -14,9 +14,10 @@ from cringe_pics_telebot.bot.media import (
     get_message_media_file_ids,
 )
 from cringe_pics_telebot.repositories import redis as cache
-from cringe_pics_telebot.repositories.media_storage import get_download_urls
+from cringe_pics_telebot.repositories.media_storage import download_file, get_download_urls
 from cringe_pics_telebot.repositories.postgres import (
     CategoryMedia,
+    TelegramMediaType,
     get_category_media,
     invalidate_category_media_file_id,
     materialize_category_media,
@@ -26,15 +27,25 @@ from cringe_pics_telebot.repositories.postgres.entities.category_media import Me
 from cringe_pics_telebot.repositories.postgres.media_storage import (
     cache_content_materialization,
 )
-from cringe_pics_telebot.services.random_image import CachedMedia, LinkedMedia
+from cringe_pics_telebot.services.random_image import CachedMedia, DeliverableMedia, LinkedMedia, UploadMedia
 
 logger = logging.getLogger(__name__)
 
 MATERIALIZATION_LEASE_TTL = timedelta(seconds=30)
 MATERIALIZATION_WAIT_TIMEOUT = timedelta(seconds=30)
 MATERIALIZATION_POLL_INTERVAL = 0.1
+FALLBACK_DOWNLOAD_TIMEOUT = timedelta(seconds=15)
+FALLBACK_UPLOAD_TIMEOUT = timedelta(seconds=60)
+MAX_TELEGRAM_PHOTO_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_TELEGRAM_ANIMATION_OR_VIDEO_UPLOAD_BYTES = 50 * 1024 * 1024
 
-type MediaSender = Callable[[LinkedMedia | CachedMedia], Awaitable[MediaDeliveryReceipt]]
+URL_FETCH_REJECTIONS = (
+    "failed to get http url content",
+    "wrong type of the web page content",
+    "webpage_curl_failed",
+)
+
+type MediaSender = Callable[[DeliverableMedia], Awaitable[MediaDeliveryReceipt]]
 type Sleep = Callable[[float], Awaitable[None]]
 type Clock = Callable[[], float]
 
@@ -109,8 +120,8 @@ async def _materialize_as_lease_owner(
         if download_url is None:
             raise MediaDownloadUrlError("MediaDownloadUrlError")
         try:
-            receipt = await send(_linked_media(media, download_url))
-        except Exception as error:
+            receipt = await _send_url_or_upload(media, download_url, send=send, lease_key=lease_key, token=lease_token)
+        except TelegramBadRequest as error:
             if is_media_rejection(error):
                 raise MediaCandidateError(type(error).__name__) from None
             raise
@@ -124,6 +135,58 @@ async def _materialize_as_lease_owner(
             raise
         except Exception:
             logger.exception("Failed to release media materialization lease for media %d", media.id)
+
+
+async def _send_url_or_upload(
+    media: CategoryMedia, download_url: str, *, send: MediaSender, lease_key: str, token: str
+) -> MediaDeliveryReceipt:
+    try:
+        return await send(_linked_media(media, download_url))
+    except TelegramBadRequest as error:
+        if not any(reason in error.message.casefold() for reason in URL_FETCH_REJECTIONS):
+            raise
+
+    await _refresh_upload_lease(media.id, lease_key=lease_key, token=token, timeout=FALLBACK_DOWNLOAD_TIMEOUT)
+    logger.info("Telegram could not fetch media URL; uploading file media_id=%d", media.id)
+    max_bytes = (
+        MAX_TELEGRAM_PHOTO_UPLOAD_BYTES
+        if media.telegram_media_type is TelegramMediaType.photo
+        else MAX_TELEGRAM_ANIMATION_OR_VIDEO_UPLOAD_BYTES
+    )
+    try:
+        downloaded = await download_file(
+            path=media.source_path,
+            expected_revision=media.source_revision,
+            max_bytes=max_bytes,
+            timeout=FALLBACK_DOWNLOAD_TIMEOUT,
+        )
+    except Exception as error:
+        raise MediaCandidateError(type(error).__name__) from None
+    if not downloaded.content:
+        raise MediaCandidateError("EmptyMediaDownload")
+
+    _ensure_same_active_revision(await _get_current_media(media.id), expected=media)
+    await _refresh_upload_lease(media.id, lease_key=lease_key, token=token, timeout=FALLBACK_UPLOAD_TIMEOUT)
+    upload = UploadMedia(
+        name=media.name,
+        mime_type=media.mime_type,
+        path=media.source_path,
+        source_revision=media.source_revision,
+        content=downloaded.content,
+    )
+    try:
+        async with asyncio.timeout(FALLBACK_UPLOAD_TIMEOUT.total_seconds()):
+            return await send(upload)
+    except TelegramEntityTooLarge as error:
+        raise MediaCandidateError(type(error).__name__) from None
+
+
+async def _refresh_upload_lease(media_id: int, *, lease_key: str, token: str, timeout: timedelta) -> None:
+    refreshed = await cache.refresh_if_value(
+        key=lease_key, value=token, cls=str, ttl=timeout + MATERIALIZATION_LEASE_TTL
+    )
+    if not refreshed:
+        raise MediaMaterializationTimeout(media_id)
 
 
 async def _materialize_delivered_media(media: CategoryMedia, *, receipt: MediaDeliveryReceipt) -> None:
@@ -226,13 +289,12 @@ def is_media_rejection(error: Exception) -> bool:
         for reason in (
             "wrong file identifier",
             "wrong remote file identifier",
-            "failed to get http url content",
-            "wrong type of the web page content",
-            "webpage_curl_failed",
+            *URL_FETCH_REJECTIONS,
             "image_process_failed",
             "photo_invalid_dimensions",
             "video_content_type_invalid",
             "failed to process video",
+            "file is too big",
         )
     )
 

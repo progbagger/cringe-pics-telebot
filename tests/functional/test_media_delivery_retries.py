@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import signal
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -21,7 +22,8 @@ from tests.functional.conftest import (
     _wait_until_ready,
 )
 
-MEDIA_FAILURE = {"error_code": 400, "description": "Bad Request: failed to get HTTP URL content"}
+URL_FAILURE = {"error_code": 400, "description": "Bad Request: failed to get HTTP URL content"}
+MEDIA_FAILURE = {"error_code": 400, "description": "Bad Request: IMAGE_PROCESS_FAILED"}
 
 
 @dataclass(slots=True)
@@ -154,6 +156,110 @@ def start_delivery(
             yield Delivery(bot, delivery_database, scheduled, media_type, redis_key_exists, fake_yandex_server)
 
     return start
+
+
+@pytest.mark.parametrize("scheduled", [False, True])
+@pytest.mark.parametrize(
+    "filename,mime_type,media_type",
+    [("image.png", "image/png", "photo"), ("image.gif", "image/gif", "animation"), ("image.mp4", "video/mp4", "video")],
+)
+async def test_url_rejection_uploads_same_file_and_materializes_without_rotation(
+    start_delivery: Callable[..., AbstractAsyncContextManager[Delivery]],
+    scheduled: bool,
+    filename: str,
+    mime_type: str,
+    media_type: str,
+) -> None:
+    # arrange
+    content = b"contents of the reserved media"
+    async with start_delivery(
+        names=(filename,), mime_type=mime_type, media_type=media_type, scheduled=scheduled, retries="0"
+    ) as delivery:
+        await delivery.yandex.configure_download(name=filename, content=content, content_type=mime_type)
+        await delivery.errors(URL_FAILURE)
+
+        # act
+        await delivery.start()
+
+        # assert
+        await delivery.bot.telegram.wait_for_requests(delivery.method, count=2)
+        await delivery.successful()
+
+        url, attachment = await delivery.media_ids()
+        assert url.endswith(f"/download/{filename}")
+        assert attachment.startswith("attach://")
+        first, second = await delivery.requests()
+        uploaded_file = second["payload"][attachment.removeprefix("attach://")]
+        assert_that(uploaded_file, has_entries(filename=filename, content=base64.b64encode(content).decode("ascii")))
+        if not scheduled:
+            assert first["payload"]["message_id"] == second["payload"]["message_id"]
+            assert_that(await delivery.bot.telegram.requests(method="sendMessage"), has_length(1))
+
+        assert_that(await delivery.shown(), equal_to([f"rotation/{filename}"]))
+        assert await delivery.database.fetchval("SELECT telegram_file_id FROM category_media")
+        await delivery.cleaned_up()
+
+
+async def test_url_rejection_rotates_when_bot_cannot_download_source(
+    start_delivery: Callable[..., AbstractAsyncContextManager[Delivery]],
+) -> None:
+    # arrange
+    async with start_delivery(names=("unavailable.png", "ready.png")) as delivery:
+        await delivery.yandex.configure_download(name="unavailable.png", content=b"", status=503)
+        await delivery.database.execute(
+            """UPDATE category_media SET telegram_file_id = 'ready-id', telegram_file_unique_id = 'unique',
+               materialized_at = now() WHERE name = 'ready.png'"""
+        )
+        await delivery.errors(URL_FAILURE)
+
+        # act
+        await delivery.start()
+
+        # assert
+        await delivery.successful()
+
+        url, file_id = await delivery.media_ids()
+        assert url.endswith("/download/unavailable.png")
+        assert file_id == "ready-id"
+        assert_that(await delivery.shown(), equal_to(["rotation/ready.png"]))
+        assert "error_type=StorageHTTPError" in await delivery.bot.wait_for_log("Media candidate failed")
+        await delivery.cleaned_up()
+
+
+@pytest.mark.parametrize(
+    "fallback_error,rotates",
+    [
+        (MEDIA_FAILURE, True),
+        ({"error_code": 413, "description": "Request Entity Too Large"}, True),
+        ({"disconnect": True}, False),
+    ],
+    ids=["rejected-upload", "oversize-upload", "uncertain-upload"],
+)
+async def test_after_url_rejection_rotation_depends_on_upload_result(
+    start_delivery: Callable[..., AbstractAsyncContextManager[Delivery]],
+    fallback_error: dict[str, Any],
+    rotates: bool,
+) -> None:
+    # arrange
+    async with start_delivery() as delivery:
+        await delivery.errors(URL_FAILURE, fallback_error)
+
+        # act
+        await delivery.start()
+
+        # assert
+        if rotates:
+            await delivery.successful()
+        else:
+            await delivery.failed()
+
+        requests = await delivery.media_ids()
+        assert_that(requests, has_length(3 if rotates else 2))
+        assert requests[1].startswith("attach://")
+        if rotates:
+            assert requests[2] != requests[0]
+            assert (await delivery.shown())[0].endswith(requests[2].rsplit("/", 1)[-1])
+        await delivery.cleaned_up()
 
 
 @pytest.mark.parametrize("scheduled", [False, True])

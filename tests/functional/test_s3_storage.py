@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import os
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -195,12 +196,14 @@ def start_s3_bot(
     return start
 
 
+@pytest.mark.parametrize("reject_url", [False, True], ids=["url", "upload-fallback"])
 async def test_s3_private_media_sync_presigned_download_and_cached_delivery(
     reset_dependency_state: Callable[[tuple[FunctionalSubscriptionType, ...]], Awaitable[None]],
     s3_objects: tuple[Any, str],
     s3_database: asyncpg.Connection,
     start_s3_bot: Callable[..., AbstractAsyncContextManager[FakeTelegramServer]],
     set_functional_administrator: Callable[..., Awaitable[None]],
+    reject_url: bool,
 ) -> None:
     client, bucket = s3_objects
     await reset_dependency_state((FunctionalSubscriptionType(1, "/storage", None, "/storage/"),))
@@ -245,13 +248,40 @@ async def test_s3_private_media_sync_presigned_download_and_cached_delivery(
             async with http.get(invalid_url) as response:
                 status = response.status
                 assert status == 403
+
+        # arrange
+        if reject_url:
+            async with (
+                aiohttp.ClientSession() as http,
+                http.post(
+                    f"{telegram.base_url}/test/media-errors",
+                    json={
+                        "responses": [{"error_code": 400, "description": "Bad Request: failed to get HTTP URL content"}]
+                    },
+                ) as response,
+            ):
+                response.raise_for_status()
+
+        # act
         await telegram.push_message(text="/storage")
+
+        # assert
         await telegram.wait_for_request("editMessageMedia")
 
         async def materialized() -> None:
             assert await s3_database.fetchval("SELECT telegram_file_id FROM category_media") is not None
 
         await _wait_until_ready(materialized, "S3 materialization")
+        edits = await telegram.requests(method="editMessageMedia")
+        assert_that(edits, has_length(2 if reject_url else 1))
+        if reject_url:
+            payload = edits[1]["payload"]
+            attachment = payload["media"]["media"]
+            assert attachment.startswith("attach://")
+            assert_that(
+                payload[attachment.removeprefix("attach://")],
+                has_entries(filename=name, content=base64.b64encode(content).decode("ascii")),
+            )
         file_id = await s3_database.fetchval("SELECT telegram_file_id FROM category_media")
         await client.delete_object(Bucket=bucket, Key=key)
         await telegram.reset()
