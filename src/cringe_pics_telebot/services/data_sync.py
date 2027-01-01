@@ -55,15 +55,17 @@ async def synchronize_bot_data(
 
 
 async def run_data_sync(
-    bot: Bot,
+    synchronize: Callable[[], Awaitable[object]],
     *,
     interval: timedelta = DEFAULT_SYNC_INTERVAL,
     sleep: Sleep = asyncio.sleep,
-    alias_enrichment_settings: MediaAliasEnrichmentSettings | None = None,
 ) -> None:
     if interval.total_seconds() <= 0:
         raise ValueError("Data sync interval must be positive")
 
     while True:
-        await synchronize_bot_data(bot, alias_enrichment_settings=alias_enrichment_settings)
+        try:
+            await synchronize()
+        except Exception:
+            logger.exception("Failed to run scheduled data sync")
         await sleep(interval.total_seconds())

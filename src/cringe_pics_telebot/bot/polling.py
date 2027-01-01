@@ -4,8 +4,10 @@ import os
 from collections.abc import AsyncGenerator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import timedelta
+from functools import partial
 from time import monotonic
 
+from cringe_pics_telebot.bot.admin_sync_status import synchronize_with_status
 from cringe_pics_telebot.bot.bot import create_bot, dp
 from cringe_pics_telebot.helpers.metrics import configured_metrics
 from cringe_pics_telebot.repositories.media_storage import connected_storage, get_namespace
@@ -138,9 +140,8 @@ async def start_polling(
             ),
             asyncio.create_task(
                 run_data_sync(
-                    bot,
+                    partial(synchronize_with_status, bot, alias_enrichment_settings=enrichment_settings),
                     interval=timedelta(seconds=media_sync_interval),
-                    alias_enrichment_settings=enrichment_settings,
                 )
             ),
         ]

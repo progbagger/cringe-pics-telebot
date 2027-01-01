@@ -356,7 +356,7 @@ class FakeTelegramServer:
 
     async def wait_for_request(
         self,
-        method: str,
+        method: str | None,
         *,
         predicate: Callable[[dict[str, Any]], bool] | None = None,
         timeout: float = 10,
