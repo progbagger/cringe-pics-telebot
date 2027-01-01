@@ -17,6 +17,11 @@ from cringe_pics_telebot.repositories.media_storage import (
     move_resource,
 )
 from cringe_pics_telebot.services.media_duplicate_detection import MediaCandidate, ScanResult, find_duplicate_groups
+from cringe_pics_telebot.services.media_sync_progress import (
+    MediaOperationCount,
+    MediaSyncOperation,
+    ReportMediaOperation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +78,7 @@ async def deduplicate_category_media(
     images: Sequence[Image],
     ensure_lease: LeaseGuard,
     settings: MediaDeduplicationSettings | None = None,
+    report_operation: ReportMediaOperation | None = None,
 ) -> MediaDeduplicationResult:
     if settings is None:
         settings = MediaDeduplicationSettings()
@@ -90,7 +96,11 @@ async def deduplicate_category_media(
             eligible_images,
             root=root,
             settings=settings,
+            report_operation=report_operation,
         )
+        if report_operation is not None:
+            report_operation(MediaSyncOperation.analyze, None)
+
         scan = await _run_blocking(
             find_duplicate_groups,
             candidates,
@@ -104,6 +114,7 @@ async def deduplicate_category_media(
             scan=scan,
             images_by_path=images_by_path,
             ensure_lease=ensure_lease,
+            report_operation=report_operation,
         )
     finally:
         await _run_blocking(temporary_directory.cleanup)
@@ -116,6 +127,9 @@ async def deduplicate_category_media(
                 for image in images
             )
         )
+
+    if report_operation is not None:
+        report_operation(MediaSyncOperation.list_files, None)
 
     confirmed_images = tuple(
         [
@@ -153,10 +167,14 @@ async def _download_candidates(
     *,
     root: Path,
     settings: MediaDeduplicationSettings,
+    report_operation: ReportMediaOperation | None,
 ) -> tuple[tuple[MediaCandidate, ...], dict[Path, Image]]:
     candidates: list[MediaCandidate] = []
     images_by_path: dict[Path, Image] = {}
     downloaded_total = 0
+
+    if report_operation is not None:
+        report_operation(MediaSyncOperation.download, MediaOperationCount(0, len(images)))
 
     for index, image in enumerate(images):
         try:
@@ -192,6 +210,8 @@ async def _download_candidates(
         )
         digest = await asyncio.to_thread(hashlib.sha256, downloaded.content) if image.content_sha256 is None else None
         images_by_path[local_path] = replace(image, content_sha256=digest.hexdigest()) if digest is not None else image
+        if report_operation is not None:
+            report_operation(MediaSyncOperation.download, MediaOperationCount(index + 1, len(images)))
 
     return tuple(candidates), images_by_path
 
@@ -202,10 +222,17 @@ async def _move_duplicates(
     scan: ScanResult,
     images_by_path: dict[Path, Image],
     ensure_lease: LeaseGuard,
+    report_operation: ReportMediaOperation | None,
 ) -> MediaDeduplicationResult:
     moved = 0
     move_failed = 0
+    total = sum(len(group.duplicates) for group in scan.groups)
 
+    def report_moves() -> None:
+        if report_operation is not None and total:
+            report_operation(MediaSyncOperation.move_duplicates, MediaOperationCount(moved + move_failed, total))
+
+    report_moves()
     for group in scan.groups:
         kept = images_by_path[group.kept.path]
         quarantine_directory = _quarantine_directory(kept.path)
@@ -223,6 +250,7 @@ async def _move_duplicates(
                 quarantine_directory,
             )
             move_failed += len(group.duplicates)
+            report_moves()
             continue
 
         for duplicate in group.duplicates:
@@ -253,6 +281,8 @@ async def _move_duplicates(
                     source.path,
                     destination,
                 )
+
+            report_moves()
 
     return MediaDeduplicationResult(
         images=(),

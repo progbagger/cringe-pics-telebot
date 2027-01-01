@@ -1,12 +1,12 @@
 from asyncio import subprocess
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from datetime import time
 from hashlib import sha256
 from io import BytesIO
 from typing import Any
 
 import pytest
-from hamcrest import assert_that, contains_string, equal_to
+from hamcrest import assert_that, contains_string, equal_to, has_entries
 from PIL import Image, ImageDraw
 
 from tests.functional.conftest import (
@@ -33,6 +33,108 @@ async def reset_state_before_test(
     )
 
 
+async def test_manual_sync_reports_current_absolute_count_after_rate_limited_edit(
+    bot_process: subprocess.Process,
+    fake_telegram_server: FakeTelegramServer,
+    fake_yandex_server: FakeYandexServer,
+    set_functional_administrator: Callable[..., Awaitable[None]],
+) -> None:
+    # arrange
+    await set_functional_administrator(user_id=42)
+    await _configure_media(
+        fake_yandex_server,
+        {
+            "first.mp4": ("video/mp4", b"first clip"),
+            "second.mp4": ("video/mp4", b"second clip"),
+            "third.mp4": ("video/mp4", b"third clip"),
+        },
+        blocked_names={"second.mp4", "third.mp4"},
+    )
+    missed_count = "Скачано для поиска дубликатов: 1 из 3"
+    await fake_telegram_server.rate_limit_edit(missed_count)
+    await _open_admin_panel(fake_telegram_server)
+
+    try:
+        await fake_telegram_server.push_callback_query(data="admin_panel:synchronize_media", message_id=500)
+        await fake_telegram_server.wait_for_request(
+            "editMessageText",
+            predicate=lambda request: (
+                request.get("response", {}).get("error_code") == 429 and missed_count in request["payload"]["text"]
+            ),
+        )
+
+        # act
+        await fake_yandex_server.release_download("second.mp4")
+
+        # assert
+        recovered = await fake_telegram_server.wait_for_request(
+            "editMessageText",
+            predicate=lambda request: (
+                "Скачано для поиска дубликатов: 2 из 3" in request["payload"].get("text", "")
+                and request.get("response", {}).get("ok") is True
+            ),
+        )
+        assert_that(
+            recovered["payload"],
+            has_entries(message_id=500, text=contains_string("Обработано категорий: 0 из 1")),
+        )
+    finally:
+        await fake_yandex_server.release_download("second.mp4")
+        await fake_yandex_server.release_download("third.mp4")
+
+    await fake_telegram_server.wait_for_request(
+        "editMessageText",
+        predicate=lambda request: "Синхронизация медиа завершена</b>" in request["payload"].get("text", ""),
+    )
+
+
+async def test_manual_sync_keeps_completed_media_counts_visible_during_profiles(
+    bot_process: subprocess.Process,
+    fake_telegram_server: FakeTelegramServer,
+    fake_yandex_server: FakeYandexServer,
+    set_functional_administrator: Callable[..., Awaitable[None]],
+    seed_birthday_sync_users: Callable[
+        [list[tuple[int, int, bool, tuple[int, int] | None, str | None]]], Awaitable[None]
+    ],
+) -> None:
+    # arrange
+    await seed_birthday_sync_users([(42, 0, True, None, None)])
+    await set_functional_administrator(user_id=42)
+    await _configure_media(
+        fake_yandex_server,
+        {"first.mp4": ("video/mp4", b"same video"), "second.mp4": ("video/mp4", b"same video")},
+    )
+    await _open_admin_panel(fake_telegram_server)
+    await fake_telegram_server.block_method("getChat")
+
+    try:
+        # act
+        await fake_telegram_server.push_callback_query(data="admin_panel:synchronize_media", message_id=503)
+
+        # assert
+        profiles = await fake_telegram_server.wait_for_request(
+            "editMessageText",
+            predicate=lambda request: (
+                "Синхронизация профилей — этап 2 из 2 — в процессе" in request["payload"].get("text", "")
+            ),
+        )
+        assert_that(profiles["payload"]["message_id"], equal_to(503))
+        for line in (
+            "Синхронизация медиа — этап 1 из 2 — завершено",
+            "Обработано категорий: 1 из 1",
+            "Скачано для поиска дубликатов: 2 из 2",
+            "Обработано дубликатов для перемещения: 1 из 1",
+        ):
+            assert_that(profiles["payload"]["text"], contains_string(line))
+    finally:
+        await fake_telegram_server.release_method("getChat")
+
+    await fake_telegram_server.wait_for_request(
+        "editMessageText",
+        predicate=lambda request: "Синхронизация профилей завершена</b>" in request["payload"].get("text", ""),
+    )
+
+
 async def test_admin_sync_deduplicates_media_without_blocking_bot(
     bot_process: subprocess.Process,
     fake_telegram_server: FakeTelegramServer,
@@ -49,7 +151,7 @@ async def test_admin_sync_deduplicates_media_without_blocking_bot(
         "clip.mp4": ("video/mp4", b"first-video"),
         "clip-copy.mp4": ("video/mp4", b"second-video"),
     }
-    await _configure_media(fake_yandex_server, initial_media, blocked_name="original.png")
+    await _configure_media(fake_yandex_server, initial_media, blocked_names={"original.png"})
     await set_functional_administrator(user_id=42)
 
     await _open_admin_panel(fake_telegram_server)
@@ -157,7 +259,7 @@ async def _configure_media(
     fake_yandex_server: FakeYandexServer,
     media: dict[str, tuple[str, bytes]],
     *,
-    blocked_name: str | None = None,
+    blocked_names: Collection[str] = (),
 ) -> None:
     images: list[dict[str, Any]] = []
     for name, (mime_type, content) in media.items():
@@ -173,7 +275,7 @@ async def _configure_media(
             name=name,
             content=content,
             content_type=mime_type,
-            block=name == blocked_name,
+            block=name in blocked_names,
         )
 
     await fake_yandex_server.configure_directory("dedupe", images=images)

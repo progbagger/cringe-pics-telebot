@@ -9,6 +9,7 @@ from aiogram import Bot
 from cringe_pics_telebot.services.birthday_sync import BirthdaySyncSummary, synchronize_telegram_birthdays
 from cringe_pics_telebot.services.media_alias_enrichment_settings import MediaAliasEnrichmentSettings
 from cringe_pics_telebot.services.media_sync import DEFAULT_SYNC_INTERVAL, MediaSyncSummary, synchronize_media_catalog
+from cringe_pics_telebot.services.media_sync_progress import ReportMediaSync
 
 logger = logging.getLogger(__name__)
 
@@ -25,15 +26,23 @@ async def synchronize_bot_data(
     bot: Bot,
     *,
     alias_enrichment_settings: MediaAliasEnrichmentSettings | None = None,
+    report_media_progress: ReportMediaSync | None = None,
+    report_profiles_start: Callable[[MediaSyncSummary | None], None] | None = None,
 ) -> DataSyncSummary:
     media: MediaSyncSummary | None = None
     profiles: BirthdaySyncSummary | None = None
     try:
-        media = await synchronize_media_catalog(alias_enrichment_settings=alias_enrichment_settings)
+        media = await synchronize_media_catalog(
+            alias_enrichment_settings=alias_enrichment_settings,
+            report_progress=report_media_progress,
+        )
     except asyncio.CancelledError:
         raise
     except Exception:
         logger.exception("Failed to synchronize media catalog stage")
+
+    if report_profiles_start is not None:
+        report_profiles_start(media)
 
     try:
         profiles = await synchronize_telegram_birthdays(bot)

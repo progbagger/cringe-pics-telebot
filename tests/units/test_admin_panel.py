@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from contextlib import nullcontext
 from unittest.mock import AsyncMock
 
 import pytest
@@ -91,15 +92,15 @@ async def test_manual_media_sync_logs_unexpected_error_and_shows_safe_message(
     message = AsyncMock()
     synchronize = AsyncMock(side_effect=RuntimeError("sensitive details"))
     monkeypatch.setattr(admin_panel, "synchronize_bot_data", synchronize)
+    monkeypatch.setattr(admin_panel, "claim_manual_sync", lambda **_: nullcontext())
 
     with caplog.at_level(logging.ERROR, logger=admin_panel.__name__):
         await admin_panel._synchronize_media(message)
 
-    assert message.edit_text.await_count == 2
-    assert message.edit_text.await_args_list[1].args[0] == (
+    synchronize.assert_awaited_once()
+    assert message.edit_text.await_args_list[-1].args[0] == (
         "<b>Не удалось запустить синхронизацию данных</b>\n\nПопробуйте повторить позже."
     )
-    assert "sensitive details" not in message.edit_text.await_args_list[1].args[0]
     assert any(record.exc_info is not None for record in caplog.records)
 
 
@@ -107,8 +108,10 @@ async def test_manual_media_sync_propagates_cancellation(monkeypatch: pytest.Mon
     message = AsyncMock()
     synchronize = AsyncMock(side_effect=asyncio.CancelledError)
     monkeypatch.setattr(admin_panel, "synchronize_bot_data", synchronize)
+    monkeypatch.setattr(admin_panel, "claim_manual_sync", lambda **_: nullcontext())
 
     with pytest.raises(asyncio.CancelledError):
         await admin_panel._synchronize_media(message)
 
-    assert message.edit_text.await_count == 1
+    synchronize.assert_awaited_once()
+    assert all(call.kwargs.get("reply_markup") is None for call in message.edit_text.await_args_list)

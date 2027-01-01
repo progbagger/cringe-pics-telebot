@@ -18,6 +18,7 @@ class FakeTelegram:
         self._invalid_file_ids: set[str] = set()
         self._media_response_types: dict[str, str] = {}
         self._media_errors: deque[dict[str, Any]] = deque()
+        self._rate_limited_edit: str | None = None
         self._messages_with_reply_keyboard: set[tuple[int, int]] = set()
         self._get_chat_responses: dict[int, deque[dict[str, Any]]] = {}
         self._active_get_chat_requests = 0
@@ -57,6 +58,7 @@ class FakeTelegram:
             self._invalid_file_ids.clear()
             self._media_response_types.clear()
             self._media_errors.clear()
+            self._rate_limited_edit = None
             self._messages_with_reply_keyboard.clear()
             self._get_chat_responses.clear()
             self._active_get_chat_requests = 0
@@ -100,6 +102,10 @@ class FakeTelegram:
     async def set_media_errors(self, request: web.Request) -> web.Response:
         payload = await request.json()
         self._media_errors = deque(payload["responses"])
+        return web.json_response({"ok": True})
+
+    async def rate_limit_edit(self, request: web.Request) -> web.Response:
+        self._rate_limited_edit = (await request.json())["text"]
         return web.json_response({"ok": True})
 
     async def set_get_chat_responses(self, request: web.Request) -> web.Response:
@@ -212,6 +218,14 @@ class FakeTelegram:
             return _telegram_error(403, "Forbidden: bot was blocked by the user")
         if _request_media_id(method, payload) in self._invalid_file_ids:
             return _telegram_error(400, "Bad Request: wrong file identifier/HTTP URL specified")
+
+        if (
+            method == "editMessageText"
+            and self._rate_limited_edit is not None
+            and self._rate_limited_edit in payload.get("text", "")
+        ):
+            self._rate_limited_edit = None
+            return _telegram_error(429, "Too Many Requests", retry_after=60)
 
         rich_message = payload.get("rich_message")
         if isinstance(rich_message, dict):
@@ -536,6 +550,7 @@ def create_app() -> web.Application:
     app.router.add_post("/test/invalid-file-ids", fake.set_invalid_file_ids)
     app.router.add_post("/test/media-response-types", fake.set_media_response_types)
     app.router.add_post("/test/media-errors", fake.set_media_errors)
+    app.router.add_post("/test/rate-limit-edit", fake.rate_limit_edit)
     app.router.add_post("/test/get-chat-responses", fake.set_get_chat_responses)
     app.router.add_get("/test/wait", fake.wait_for_requests)
     app.router.add_get("/test/get-chat-stats", fake.get_chat_stats)

@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from datetime import time
 
 import pytest
-from hamcrest import assert_that, contains_string, equal_to
+from hamcrest import assert_that, contains_string, equal_to, has_entries
 
 from tests.functional.conftest import (
     FakeTelegramServer,
@@ -163,16 +163,6 @@ async def test_sync_bounds_concurrency_uses_next_page_and_preserves_concurrent_m
         ),
     )
 
-    await fake_telegram_server.push_callback_query(data=_SYNC_CALLBACK, message_id=302)
-    second_result = await fake_telegram_server.wait_for_request(
-        "editMessageText",
-        predicate=lambda request: (
-            request["payload"].get("message_id") == 302
-            and "Синхронизация профилей уже выполняется" in request["payload"].get("text", "")
-        ),
-    )
-    assert_that(second_result["payload"]["text"], contains_string("Новый запуск не начат"))
-
     await fake_telegram_server.release_method("getChat")
     await fake_telegram_server.wait_for_requests("getChat", count=101)
     first_result = await fake_telegram_server.wait_for_request(
@@ -189,6 +179,58 @@ async def test_sync_bounds_concurrency_uses_next_page_and_preserves_concurrent_m
     assert_that(first_result["payload"]["text"], contains_string("Пропущено ручных значений: <b>2</b>"))
     assert_that(first_result["payload"]["text"], contains_string("Профилей без даты: <b>101</b>"))
     assert_that((await read_birthday_sync_users())[1000], equal_to((420, True, 9, 8, "manual")))
+
+
+async def test_repeated_manual_sync_replies_to_original_status_without_restarting_media(
+    bot_process: subprocess.Process,
+    fake_telegram_server: FakeTelegramServer,
+    fake_yandex_server: FakeYandexServer,
+    reset_functional_state: Callable[[tuple[FunctionalSubscriptionType, ...]], Awaitable[None]],
+    set_functional_administrator: Callable[..., Awaitable[None]],
+    seed_birthday_sync_users: Callable[
+        [list[tuple[int, int, bool, tuple[int, int] | None, str | None]]], Awaitable[None]
+    ],
+) -> None:
+    # arrange
+    await reset_functional_state((FunctionalSubscriptionType(1, "/media", time(10), "media"),))
+    await fake_yandex_server.configure_directory("media", images=[])
+    await seed_birthday_sync_users([(42, 0, True, None, None)])
+    await set_functional_administrator(user_id=42)
+    await fake_telegram_server.block_method("getChat")
+
+    try:
+        await fake_telegram_server.push_callback_query(data=_SYNC_CALLBACK, message_id=302)
+        await fake_telegram_server.wait_for_requests("getChat", active=1)
+
+        # act
+        await fake_telegram_server.push_callback_query(data=_SYNC_CALLBACK, message_id=303)
+
+        # assert
+        repeat = await fake_telegram_server.wait_for_request(
+            "sendMessage",
+            predicate=lambda request: request["payload"].get("text") == "Синхронизация уже идёт",
+        )
+        assert_that(
+            repeat["payload"],
+            has_entries(
+                chat_id=42,
+                reply_parameters=has_entries(message_id=302, allow_sending_without_reply=True),
+            ),
+        )
+    finally:
+        await fake_telegram_server.release_method("getChat")
+
+    await fake_telegram_server.wait_for_request(
+        "editMessageText",
+        predicate=lambda request: (
+            request["payload"].get("message_id") == 302
+            and "Синхронизация профилей завершена</b>" in request["payload"].get("text", "")
+        ),
+    )
+    listed_paths = [
+        request["params"]["path"] for request in await fake_yandex_server.requests() if request["method"] == "resources"
+    ]
+    assert_that(listed_paths, equal_to(["app:/media"]))
 
 
 async def test_first_background_run_synchronizes_media_and_profiles(

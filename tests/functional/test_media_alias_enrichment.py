@@ -681,8 +681,7 @@ async def test_manual_and_background_sync_keep_startup_prompt_until_restart(
         result = await bot.telegram.wait_for_request(
             "editMessageText",
             predicate=lambda request: (
-                request["payload"].get("message_id") == 100
-                and "Это может занять" not in request["payload"].get("text", "")
+                request["payload"].get("message_id") == 100 and "reply_markup" in request["payload"]
             ),
         )
         assert "Синхронизация медиа завершена" in result["payload"]["text"] or (

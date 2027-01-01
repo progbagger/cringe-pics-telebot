@@ -4,16 +4,18 @@ import logging
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InaccessibleMessage, Message
+from aiogram.types import CallbackQuery, InaccessibleMessage, Message, ReplyParameters
 
 from cringe_pics_telebot.services.birthday_sync import BirthdaySyncSummary
 from cringe_pics_telebot.services.data_sync import DataSyncSummary, synchronize_bot_data
+from cringe_pics_telebot.services.manual_data_sync import claim_manual_sync
 from cringe_pics_telebot.services.media_alias_enrichment_settings import MediaAliasEnrichmentSettings
 from cringe_pics_telebot.services.media_sync import MediaSyncSummary
 
 from .admin_access import IsAdministrator
 from .admin_keyboards import create_admin_media_sync_keyboard, create_admin_panel_keyboard
 from .admin_panel_callback_data import AdminPanelAction, AdminPanelCallbackData
+from .admin_sync_status import AdminSyncStatus, edit_sync_message
 
 ADMIN_PANEL_BUTTON = "Админ-панель"
 
@@ -66,30 +68,55 @@ async def _synchronize_media(
     *,
     alias_enrichment_settings: MediaAliasEnrichmentSettings | None = None,
 ) -> None:
-    await message.edit_text(
-        "<b>Синхронизация медиа началась</b>\n\n"
-        "После медиа бот синхронизирует дни рождения из профилей Telegram. Это может занять некоторое время."
-    )
     try:
-        bot = message.bot
-        if bot is None:
-            raise RuntimeError("Message is not bound to a bot")
-
-        summary = await synchronize_bot_data(bot, alias_enrichment_settings=alias_enrichment_settings)
+        async with claim_manual_sync(chat_id=message.chat.id, message_id=message.message_id) as active_status:
+            if active_status is None:
+                summary = await _run_manual_sync(message, alias_enrichment_settings=alias_enrichment_settings)
+                result_text = _data_sync_summary_text(summary)
     except asyncio.CancelledError:
         raise
     except Exception:
         logger.exception("Failed to manually synchronize bot data")
-        await message.edit_text(
-            "<b>Не удалось запустить синхронизацию данных</b>\n\nПопробуйте повторить позже.",
-            reply_markup=create_admin_media_sync_keyboard(),
-        )
-        return
+        result_text = "<b>Не удалось запустить синхронизацию данных</b>\n\nПопробуйте повторить позже."
+    else:
+        if active_status is not None:
+            reply_parameters = None
+            if active_status.chat_id == message.chat.id:
+                reply_parameters = ReplyParameters(
+                    message_id=active_status.message_id,
+                    allow_sending_without_reply=True,
+                )
+            await message.answer("Синхронизация уже идёт", reply_parameters=reply_parameters)
+            return
 
-    await message.edit_text(
-        _data_sync_summary_text(summary),
+    await edit_sync_message(
+        message,
+        result_text,
         reply_markup=create_admin_media_sync_keyboard(),
     )
+
+
+async def _run_manual_sync(
+    message: Message,
+    *,
+    alias_enrichment_settings: MediaAliasEnrichmentSettings | None,
+) -> DataSyncSummary:
+    bot = message.bot
+    if bot is None:
+        raise RuntimeError("Message is not bound to a bot")
+
+    status = AdminSyncStatus(message)
+    publisher = asyncio.create_task(status.publish())
+    try:
+        return await synchronize_bot_data(
+            bot,
+            alias_enrichment_settings=alias_enrichment_settings,
+            report_media_progress=status.report_media,
+            report_profiles_start=status.start_profiles,
+        )
+    finally:
+        status.stop()
+        await publisher
 
 
 def _data_sync_summary_text(summary: DataSyncSummary) -> str:
