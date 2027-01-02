@@ -24,6 +24,14 @@ class CachedMedia(Image):
     """Идентификатор картинки на серверах Telegram"""
 
 
+@dataclass(slots=True)
+class UploadMedia(Image):
+    content: bytes
+
+
+type DeliverableMedia = CachedMedia | LinkedMedia | UploadMedia
+
+
 def choose_random_image(
     media: Sequence[CategoryMedia],
     *,

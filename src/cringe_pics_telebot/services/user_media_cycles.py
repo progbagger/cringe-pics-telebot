@@ -1,13 +1,13 @@
 import asyncio
 import logging
 import secrets
-from collections.abc import Awaitable, Callable, Sequence, Set
+from collections.abc import Callable, Sequence, Set
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 from aiogram.types import Message
 
-from cringe_pics_telebot.bot.media import MediaDeliveryReceipt
 from cringe_pics_telebot.repositories.postgres import (
     CategoryMedia,
     confirm_user_media_cycle_reservation,
@@ -21,19 +21,19 @@ from cringe_pics_telebot.repositories.postgres import (
 )
 from cringe_pics_telebot.services.media_delivery_settings import DEFAULT_MEDIA_DELIVERY_MAX_RETRIES
 from cringe_pics_telebot.services.random_image import (
-    CachedMedia,
-    LinkedMedia,
     MediaChooser,
     NoCategoryMediaError,
     choose_random_image,
 )
+
+if TYPE_CHECKING:
+    from cringe_pics_telebot.services.media_delivery import MediaSender
 
 logger = logging.getLogger(__name__)
 
 MEDIA_RESERVATION_TTL = timedelta(minutes=5)
 
 type TokenFactory = Callable[[], str]
-type MediaSender = Callable[[LinkedMedia | CachedMedia], Awaitable[MediaDeliveryReceipt]]
 
 
 @dataclass(frozen=True, slots=True)

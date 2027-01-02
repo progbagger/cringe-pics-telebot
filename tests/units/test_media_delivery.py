@@ -17,7 +17,7 @@ from cringe_pics_telebot.repositories.postgres import (
     TelegramMediaType,
 )
 from cringe_pics_telebot.services import media_delivery
-from cringe_pics_telebot.services.random_image import CachedMedia, LinkedMedia
+from cringe_pics_telebot.services.random_image import CachedMedia, DeliverableMedia, LinkedMedia
 
 
 @pytest.fixture(autouse=True)
@@ -91,7 +91,7 @@ async def test_concurrent_delivery_uploads_pending_revision_once(monkeypatch: py
         acquire_calls += 1
         return acquire_calls == 1
 
-    async def send(image: LinkedMedia | CachedMedia) -> MediaDeliveryReceipt:
+    async def send(image: DeliverableMedia) -> MediaDeliveryReceipt:
         if isinstance(image, LinkedMedia):
             owner_started.set()
             await allow_owner_to_finish.wait()
@@ -164,7 +164,7 @@ async def test_invalid_file_id_is_cleared_and_retried_once(monkeypatch: pytest.M
 
 
 async def test_cancellation_releases_owner_lease_without_materializing(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def cancel_send(image: LinkedMedia | CachedMedia) -> MediaDeliveryReceipt:
+    async def cancel_send(image: DeliverableMedia) -> MediaDeliveryReceipt:
         raise asyncio.CancelledError
 
     monkeypatch.setattr(media_delivery.cache, "set_if_absent", AsyncMock(return_value=True))
