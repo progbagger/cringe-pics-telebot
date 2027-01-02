@@ -31,6 +31,13 @@ from cringe_pics_telebot.services.media_deduplication import (
     MediaDeduplicationResult,
     deduplicate_category_media,
 )
+from cringe_pics_telebot.services.media_sync_progress import (
+    MediaOperationCount,
+    MediaSyncOperation,
+    MediaSyncProgress,
+    ReportMediaOperation,
+    ReportMediaSync,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +93,7 @@ async def synchronize_media_catalog(
     lease_ttl: timedelta = DEFAULT_LEASE_TTL,
     alias_enrichment_settings: MediaAliasEnrichmentSettings | None = None,
     lease_sleep: Sleep = asyncio.sleep,
+    report_progress: ReportMediaSync | None = None,
 ) -> MediaSyncSummary:
     _validate_interval(lease_ttl)
     if alias_enrichment_settings is None:
@@ -123,18 +131,49 @@ async def synchronize_media_catalog(
         subscription_types = await get_all_subscription_types()
         summaries: list[_CategoryMediaSyncResult] = []
         failed = 0
+        operation_counts: dict[MediaSyncOperation, MediaOperationCount] = {}
+        previous_counts: dict[MediaSyncOperation, MediaOperationCount] = {}
+        category_name: str | None = None
+
+        def report_operation(operation: MediaSyncOperation | None, count: MediaOperationCount | None) -> None:
+            if report_progress is None:
+                return
+
+            if operation is not None and count is not None:
+                previous = previous_counts.get(operation, MediaOperationCount(0, 0))
+                operation_counts[operation] = MediaOperationCount(
+                    previous.processed + count.processed,
+                    previous.total + count.total,
+                )
+
+            report_progress(
+                MediaSyncProgress(
+                    categories_processed=len(summaries) + failed,
+                    categories_total=len(subscription_types),
+                    category_name=category_name,
+                    operation=operation,
+                    counts=tuple(operation_counts.items()),
+                )
+            )
+
+        report_operation(None, None)
         for subscription_type in subscription_types:
+            category_name = subscription_type.name
+            previous_counts = operation_counts.copy()
             try:
                 summary = await _synchronize_subscription_type(
                     subscription_type,
                     ensure_lease=ensure_lease,
                     alias_enrichment_settings=alias_enrichment_settings,
+                    report_operation=report_operation if report_progress is not None else None,
                 )
             except asyncio.CancelledError:
                 raise
             except MediaSyncLeaseLost:
                 logger.warning("Stopped media catalog sync after losing the lease")
                 failed += 1
+                category_name = None
+                report_operation(None, None)
                 break
             except Exception:
                 logger.exception(
@@ -172,6 +211,9 @@ async def synchronize_media_catalog(
                         CounterMetric("media_deduplication.move_failed", summary.deduplication.move_failed),
                     ]
                 )
+
+            category_name = None
+            report_operation(None, None)
 
         result = MediaSyncSummary(
             acquired=True,
@@ -223,7 +265,11 @@ async def _synchronize_subscription_type(
     *,
     ensure_lease: Callable[[], Awaitable[None]],
     alias_enrichment_settings: MediaAliasEnrichmentSettings,
+    report_operation: ReportMediaOperation | None,
 ) -> _CategoryMediaSyncResult:
+    if report_operation is not None:
+        report_operation(MediaSyncOperation.list_files, None)
+
     images = [image async for image in list_dir(subscription_type.s3_directory_path)]
     await ensure_lease()
 
@@ -231,6 +277,7 @@ async def _synchronize_subscription_type(
         category_directory=subscription_type.s3_directory_path,
         images=[image for image in images if _is_deduplication_candidate(image)],
         ensure_lease=ensure_lease,
+        report_operation=report_operation,
     )
     await ensure_lease()
 
@@ -238,7 +285,11 @@ async def _synchronize_subscription_type(
         deduplication.images,
         subscription_type_id=subscription_type.id,
         ensure_lease=ensure_lease,
+        report_operation=report_operation,
     )
+    if report_operation is not None:
+        report_operation(MediaSyncOperation.save_catalog, None)
+
     await ensure_lease()
     sources = [source for image in identified if (source := _category_media_source(image)) is not None]
     catalog = await reconcile_category_media_snapshot(
@@ -343,6 +394,7 @@ async def _identify_content(
     *,
     subscription_type_id: int,
     ensure_lease: Callable[[], Awaitable[None]],
+    report_operation: ReportMediaOperation | None,
 ) -> list[Image]:
     missing = [image for image in images if image.content_sha256 is None]
     if not missing:
@@ -356,7 +408,10 @@ async def _identify_content(
     }
     identified: list[Image] = []
     downloaded_total = 0
-    for image in images:
+    for index, image in enumerate(images):
+        if report_operation is not None:
+            report_operation(MediaSyncOperation.identify_content, MediaOperationCount(index, len(images)))
+
         if image.content_sha256 is not None:
             identified.append(image)
             continue
@@ -385,4 +440,8 @@ async def _identify_content(
         downloaded_total += len(downloaded.content)
         digest = await asyncio.to_thread(hashlib.sha256, downloaded.content)
         identified.append(replace(image, content_sha256=digest.hexdigest()))
+
+    if report_operation is not None:
+        report_operation(MediaSyncOperation.identify_content, MediaOperationCount(len(images), len(images)))
+
     return identified

@@ -678,15 +678,12 @@ async def test_manual_and_background_sync_keep_startup_prompt_until_restart(
             data=AdminPanelCallbackData(action=AdminPanelAction.synchronize_media).pack(),
             message_id=100,
         )
-        result = await bot.telegram.wait_for_request(
-            "editMessageText",
+        await bot.telegram.wait_for_request(
+            None,
             predicate=lambda request: (
-                request["payload"].get("message_id") == 100
-                and "Это может занять" not in request["payload"].get("text", "")
+                "Синхронизация медиа завершена</b>" in request["payload"].get("text", "")
+                and "reply_markup" in request["payload"]
             ),
-        )
-        assert "Синхронизация медиа завершена" in result["payload"]["text"] or (
-            "Синхронизация медиа уже выполняется" in result["payload"]["text"]
         )
 
         await fake_yandex_server.configure_download(name="first.png", content=_media_bytes("image/png"))

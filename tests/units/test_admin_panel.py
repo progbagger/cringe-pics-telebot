@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from cringe_pics_telebot.bot import admin_panel
-from cringe_pics_telebot.bot.admin_panel import _birthday_sync_summary_text, _media_sync_summary_text
+from cringe_pics_telebot.bot.admin_sync_status import _birthday_sync_summary_text, _media_sync_summary_text
 from cringe_pics_telebot.services.birthday_sync import BirthdaySyncSummary
 from cringe_pics_telebot.services.media_sync import MediaSyncSummary
 
@@ -90,25 +90,25 @@ async def test_manual_media_sync_logs_unexpected_error_and_shows_safe_message(
 ) -> None:
     message = AsyncMock()
     synchronize = AsyncMock(side_effect=RuntimeError("sensitive details"))
-    monkeypatch.setattr(admin_panel, "synchronize_bot_data", synchronize)
+    monkeypatch.setattr(admin_panel, "synchronize_with_status", synchronize)
 
     with caplog.at_level(logging.ERROR, logger=admin_panel.__name__):
         await admin_panel._synchronize_media(message)
 
-    assert message.edit_text.await_count == 2
-    assert message.edit_text.await_args_list[1].args[0] == (
+    synchronize.assert_awaited_once()
+    assert message.bot.edit_message_text.await_args_list[-1].args[0] == (
         "<b>Не удалось запустить синхронизацию данных</b>\n\nПопробуйте повторить позже."
     )
-    assert "sensitive details" not in message.edit_text.await_args_list[1].args[0]
     assert any(record.exc_info is not None for record in caplog.records)
 
 
 async def test_manual_media_sync_propagates_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
     message = AsyncMock()
     synchronize = AsyncMock(side_effect=asyncio.CancelledError)
-    monkeypatch.setattr(admin_panel, "synchronize_bot_data", synchronize)
+    monkeypatch.setattr(admin_panel, "synchronize_with_status", synchronize)
 
     with pytest.raises(asyncio.CancelledError):
         await admin_panel._synchronize_media(message)
 
-    assert message.edit_text.await_count == 1
+    synchronize.assert_awaited_once()
+    message.bot.edit_message_text.assert_not_awaited()

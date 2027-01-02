@@ -182,6 +182,13 @@ class FakeTelegramServer:
         ):
             response.raise_for_status()
 
+    async def rate_limit_edit(self, text: str) -> None:
+        async with (
+            aiohttp.ClientSession() as session,
+            session.post(f"{self.base_url}/test/rate-limit-edit", json={"text": text}) as response,
+        ):
+            response.raise_for_status()
+
     async def set_get_chat_responses(self, responses: dict[int, list[dict[str, Any]]]) -> None:
         async with (
             aiohttp.ClientSession() as session,
@@ -349,7 +356,7 @@ class FakeTelegramServer:
 
     async def wait_for_request(
         self,
-        method: str,
+        method: str | None,
         *,
         predicate: Callable[[dict[str, Any]], bool] | None = None,
         timeout: float = 10,

@@ -170,13 +170,12 @@ async def test_admin_manually_synchronizes_active_and_inactive_media(
     finally:
         await fake_telegram_server.release_method("answerCallbackQuery")
 
-    await fake_telegram_server.wait_for_request(
-        "editMessageText",
-        predicate=lambda request: "Синхронизация медиа началась" in request["payload"].get("text", ""),
-    )
     result = await fake_telegram_server.wait_for_request(
         "editMessageText",
-        predicate=lambda request: "<b>Синхронизация медиа завершена</b>" in request["payload"].get("text", ""),
+        predicate=lambda request: (
+            request["payload"].get("message_id") == 110
+            and "<b>Синхронизация медиа завершена</b>" in request["payload"].get("text", "")
+        ),
     )
 
     for expected_line in (
@@ -255,7 +254,7 @@ async def test_admin_media_sync_reports_occupied_lease_without_starting_yandex_r
         )
         result = await fake_telegram_server.wait_for_request(
             "editMessageText",
-            predicate=lambda request: "уже выполняется" in request["payload"].get("text", ""),
+            predicate=lambda request: "Новый запуск не начат" in request["payload"].get("text", ""),
         )
 
         assert_that(await cache.get(key=MEDIA_SYNC_LEASE_KEY, cls=str), equal_to("another-instance"))
